@@ -69180,6 +69180,26 @@ function doPost(e) {
 
     }
 
+    if (action === 'publishForemanReportPdf') {
+
+      var pubPdfRes = publishForemanReportPdf(payload);
+
+      return ContentService.createTextOutput(JSON.stringify(pubPdfRes))
+
+        .setMimeType(ContentService.MimeType.JSON);
+
+    }
+
+    if (action === 'sendForemanReportCardEmail') {
+
+      var frcEmailRes = sendForemanReportCardEmail(payload);
+
+      return ContentService.createTextOutput(JSON.stringify(frcEmailRes))
+
+        .setMimeType(ContentService.MimeType.JSON);
+
+    }
+
 
 
     if (action === 'checkCloudRevision') {
@@ -74346,6 +74366,227 @@ function sendEquipmentAuditEmail(payload) {
     };
   } catch (err) {
     Logger.log('sendEquipmentAuditEmail error: ' + err);
+    return {
+      success: false,
+      error: err.toString()
+    };
+  }
+}
+
+/**
+ * Gets or creates the Google Drive folder used to host shareable Foreman Report Card PDFs.
+ */
+function _getOrCreateReportCardsDriveFolder() {
+  const folderName = 'Safety Assistant Report Cards';
+  const it = DriveApp.getFoldersByName(folderName);
+  if (it.hasNext()) return it.next();
+  return DriveApp.createFolder(folderName);
+}
+
+/**
+ * Decodes client-rendered Electron PDF base64 (pixel-identical multi-page PDF), or
+ * falls back to server-side HTML-to-PDF conversion when sent from a web browser.
+ */
+function _buildForemanReportPdfBlob(payload) {
+  const safeName = String((payload && payload.filename) || 'Foreman_Report_Card.pdf')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .trim() || 'Foreman_Report_Card.pdf';
+  const pdfName = safeName.toLowerCase().endsWith('.pdf') ? safeName : (safeName + '.pdf');
+
+  const pdfBase64 = String((payload && payload.pdfBase64) || '').trim();
+  if (pdfBase64) {
+    const cleanB64 = pdfBase64.replace(/^data:application\/pdf;base64,/i, '');
+    const bytes = Utilities.base64Decode(cleanB64);
+    return Utilities.newBlob(bytes, 'application/pdf', pdfName);
+  }
+
+  const htmlContent = String((payload && payload.htmlContent) || '').trim();
+  if (htmlContent) {
+    const htmlBlob = Utilities.newBlob(htmlContent, 'text/html', pdfName.replace(/\.pdf$/i, '.html'));
+    return htmlBlob.getAs('application/pdf').setName(pdfName);
+  }
+
+  return null;
+}
+
+/**
+ * Uploads a Foreman's full multi-page Report Card PDF to Google Drive with view-only link sharing
+ * so it can be shared via SMS (or direct link). Replaces any existing file with the exact same name.
+ * Called from the Desktop App via doPost({ action: 'publishForemanReportPdf', ... }).
+ */
+function publishForemanReportPdf(payload) {
+  try {
+    const foremanName = String((payload && payload.foremanName) || 'Foreman').trim();
+    const periodLabel = String((payload && payload.periodLabel) || '').trim();
+    const pdfBlob = _buildForemanReportPdfBlob(payload);
+    if (!pdfBlob) {
+      return { success: false, error: 'Missing PDF or HTML content for report card.' };
+    }
+
+    const folder = _getOrCreateReportCardsDriveFolder();
+    const fileName = pdfBlob.getName();
+
+    // Remove any existing copy with the exact same filename so Drive stays clean
+    const existing = folder.getFilesByName(fileName);
+    while (existing.hasNext()) {
+      try { existing.next().setTrashed(true); } catch (trashErr) {}
+    }
+
+    const file = folder.createFile(pdfBlob);
+    let sharingWarning = '';
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (shareErr) {
+      try {
+        file.setSharing(DriveApp.Access.DOMAIN_WITH_LINK, DriveApp.Permission.VIEW);
+        sharingWarning = 'Google Workspace policy limited sharing to Mountain Power accounts only.';
+      } catch (domErr) {
+        sharingWarning = 'Could not enable automatic link sharing; verify Drive permissions if recipient cannot open.';
+      }
+    }
+
+    const fileId = file.getId();
+    const driveUrl = `https://drive.google.com/file/d/${fileId}/view`;
+    logEvent(`Published Foreman Report Card PDF for ${foremanName} (${periodLabel || 'Current'}): ${fileName}`, 'INFO');
+
+    return {
+      success: true,
+      status: 'ok',
+      fileId: fileId,
+      driveUrl: driveUrl,
+      filename: fileName,
+      sizeBytes: pdfBlob.getBytes().length,
+      sharingWarning: sharingWarning
+    };
+  } catch (err) {
+    Logger.log('publishForemanReportPdf error: ' + err);
+    return {
+      success: false,
+      error: err.toString()
+    };
+  }
+}
+
+/**
+ * Emails a Foreman their complete multi-page Safety Report Card PDF via GmailApp.
+ * Called from the Desktop App via doPost({ action: 'sendForemanReportCardEmail', ... }).
+ */
+function sendForemanReportCardEmail(payload) {
+  try {
+    const rawTo = String((payload && payload.to) || '').trim();
+    if (!rawTo) return { success: false, error: 'Missing recipient email address.' };
+    const toList = rawTo.split(/[;,]+/).map(s => s.trim()).filter(Boolean);
+    if (toList.length === 0) return { success: false, error: 'Missing valid recipient email address.' };
+    const to = toList.join(', ');
+
+    const rawCc = String((payload && payload.cc) || '').trim();
+    const cc = rawCc ? rawCc.split(/[;,]+/).map(s => s.trim()).filter(Boolean).join(', ') : '';
+
+    const foremanName = String((payload && payload.foremanName) || 'Foreman').trim();
+    const firstName = String((payload && payload.firstName) || foremanName.split(' ')[0] || 'Foreman').trim();
+    const periodLabel = String((payload && payload.periodLabel) || 'Current').trim();
+    const periodRange = String((payload && payload.periodRange) || '').trim();
+    const pageCount = parseInt((payload && payload.pageCount) || '1', 10) || 1;
+    const pageLabels = Array.isArray(payload && payload.pageLabels) ? payload.pageLabels : [];
+    const gradeLetter = String((payload && payload.gradeLetter) || '').trim();
+    const gradeScore = (payload && payload.gradeScore !== null && payload.gradeScore !== undefined) ? payload.gradeScore : null;
+    const gradeColor = String((payload && payload.gradeColor) || '#1d4ed8').trim();
+    const jhaSummary = String((payload && payload.jhaSummary) || '').trim();
+    const qualitySummary = String((payload && payload.qualitySummary) || '').trim();
+    const weeklySummary = String((payload && payload.weeklySummary) || '').trim();
+    const monthlySummary = String((payload && payload.monthlySummary) || '').trim();
+    const customNote = String((payload && payload.customNote) || '').trim();
+    const subject = String((payload && payload.subject) || `Mountain Power — ${periodLabel} Safety Report Card (${foremanName})`).trim();
+
+    const pdfBlob = _buildForemanReportPdfBlob(payload);
+    if (!pdfBlob) {
+      return { success: false, error: 'Could not build report card PDF attachment.' };
+    }
+
+    const esc = (s) => String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    const metricLines = [];
+    if (gradeLetter && gradeLetter !== 'N/A' && gradeScore !== null) metricLines.push(`Overall Grade: ${gradeLetter} (${gradeScore}/100)`);
+    if (jhaSummary) metricLines.push(`Daily JHA Compliance: ${jhaSummary}`);
+    if (qualitySummary) metricLines.push(`JHA Quality: ${qualitySummary}`);
+    if (weeklySummary) metricLines.push(`Weekly Safety Meeting: ${weeklySummary}`);
+    if (monthlySummary) metricLines.push(`Monthly Inspection: ${monthlySummary}`);
+
+    const plainBody = [
+      `Hi ${firstName},`,
+      '',
+      `Attached is your complete ${periodLabel} Mountain Power Safety Report Card (${pageCount} page${pageCount === 1 ? '' : 's'} — ${periodRange || periodLabel}).`,
+      customNote ? `\nNote from Safety:\n${customNote}` : '',
+      metricLines.length > 0 ? `\nSummary:\n- ${metricLines.join('\n- ')}` : '',
+      pageLabels.length > 0 ? `\nIncluded Pages (${pageCount}):\n- ${pageLabels.join('\n- ')}` : '',
+      '',
+      'Please review the attached PDF (including Current State equipment/cert status and individual job breakdowns) and reach out with any questions.',
+      '',
+      'Thank you!'
+    ].filter(Boolean).join('\n');
+
+    const htmlBody = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 620px; margin: 0 auto; color: #0f172a; line-height: 1.5;">
+        <div style="background: #0f172a; color: #ffffff; padding: 20px 24px; border-radius: 10px 10px 0 0;">
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #93c5fd; text-transform: uppercase;">Mountain Power · Safety &amp; Compliance</div>
+          <h2 style="margin: 6px 0 2px 0; font-size: 20px;">${esc(periodLabel)} Foreman Safety Report Card</h2>
+          <div style="font-size: 13px; color: #cbd5e1;">${esc(foremanName)}${periodRange ? ` &nbsp;·&nbsp; ${esc(periodRange)}` : ''} &nbsp;·&nbsp; ${pageCount} Page PDF Attached</div>
+        </div>
+        <div style="background: #ffffff; border: 1px solid #cbd5e1; border-top: none; border-radius: 0 0 10px 10px; padding: 22px 24px;">
+          <p style="margin-top: 0;">Hi ${esc(firstName)},</p>
+          <p>Attached is your complete <strong>${esc(periodLabel)} Safety Report Card PDF</strong> containing all <strong>${pageCount} page${pageCount === 1 ? '' : 's'}</strong> (Cover Summary, Current State equipment &amp; expiring certs, and each job breakdown).</p>
+          ${customNote ? `
+            <div style="background: #eff6ff; border-left: 4px solid #2563eb; border-radius: 6px; padding: 11px 14px; margin: 14px 0; font-size: 13.5px; color: #1e3a8a; white-space: pre-wrap;"><strong>Note:</strong> ${esc(customNote)}</div>
+          ` : ''}
+          ${metricLines.length > 0 ? `
+            <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; margin: 16px 0;">
+              ${gradeLetter && gradeLetter !== 'N/A' && gradeScore !== null ? `
+                <div style="margin-bottom: 10px;">
+                  <span style="display: inline-block; background: ${esc(gradeColor)}; color: #ffffff; font-weight: 800; font-size: 15px; padding: 4px 12px; border-radius: 6px;">Overall Grade: ${esc(gradeLetter)} (${esc(gradeScore)}/100)</span>
+                </div>
+              ` : ''}
+              <ul style="margin: 0; padding-left: 18px; font-size: 13.5px; color: #334155;">
+                ${jhaSummary ? `<li><strong>Daily JHA Compliance:</strong> ${esc(jhaSummary)}</li>` : ''}
+                ${qualitySummary ? `<li><strong>JHA Quality:</strong> ${esc(qualitySummary)}</li>` : ''}
+                ${weeklySummary ? `<li><strong>Weekly Safety Meeting:</strong> ${esc(weeklySummary)}</li>` : ''}
+                ${monthlySummary ? `<li><strong>Monthly Inspection:</strong> ${esc(monthlySummary)}</li>` : ''}
+              </ul>
+            </div>
+          ` : ''}
+          ${pageLabels.length > 0 ? `
+            <div style="font-size: 12.5px; color: #475569; margin: 12px 0;">
+              <strong>Pages included in attached PDF:</strong> ${esc(pageLabels.join(' · '))}
+            </div>
+          ` : ''}
+          <p style="font-size: 13px; color: #475569; margin-bottom: 0;">Please review the attached PDF and let me know if you have any questions or spot any schedule adjustments needed.</p>
+        </div>
+      </div>
+    `;
+
+    const mailOpts = {
+      htmlBody: htmlBody,
+      attachments: [pdfBlob]
+    };
+    if (cc) mailOpts.cc = cc;
+
+    GmailApp.sendEmail(to, subject, plainBody, mailOpts);
+    logEvent(`Foreman Report Card (${periodLabel}, ${pageCount}p PDF) emailed to ${foremanName} (${to}${cc ? '; cc: ' + cc : ''})`, 'INFO');
+
+    return {
+      success: true,
+      status: 'ok',
+      to: to,
+      cc: cc,
+      subject: subject,
+      filename: pdfBlob.getName(),
+      pageCount: pageCount
+    };
+  } catch (err) {
+    Logger.log('sendForemanReportCardEmail error: ' + err);
     return {
       success: false,
       error: err.toString()

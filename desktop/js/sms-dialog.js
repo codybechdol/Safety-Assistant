@@ -192,13 +192,13 @@ Is it hung up in the app?
 Did you not work that day?
 Was there an issue turning it in that you need help with?
 
-Also, Field iD flagged a JHA quality fail for that week: ${failText}. Please make sure that is addressed on upcoming JHAs.
+Also, there was a JHA Quality Fail for that week: ${failText}. Please make sure that is addressed on upcoming JHAs.
 
 Please let me know so we can get this updated. Thanks!`;
     }
 
     if (hasFail) {
-      return `Hi ${firstName}, thanks for getting your crew's JHAs turned in for the week of ${shortWeek}. Heads up — Field iD flagged a JHA quality fail for that week:
+      return `Hi ${firstName}, thanks for getting your crew's JHAs turned in for the week of ${shortWeek}. Heads up — there was a JHA Quality Fail for that week:
 
 • ${failText}
 
@@ -323,7 +323,7 @@ Please let me know so we can get this updated. Thanks!`;
       if (includeMissing && includeJhaFail) {
         titleEl.innerHTML = '<span style="font-size: 18px;">🛡️</span> <span style="font-weight: 700;">Missing Reports &amp; JHA Quality Fail SMS</span>';
       } else if (!includeMissing && includeJhaFail) {
-        titleEl.innerHTML = '<span style="font-size: 18px;">⚠️</span> <span style="font-weight: 700;">Field iD JHA Quality Fail SMS</span>';
+        titleEl.innerHTML = '<span style="font-size: 18px;">⚠️</span> <span style="font-weight: 700;">JHA Quality Fail SMS</span>';
       } else {
         titleEl.innerHTML = '<span style="font-size: 18px;">🛡️</span> <span style="font-weight: 700;">Missing Safety Reports SMS Reminder</span>';
       }
@@ -413,6 +413,84 @@ Please let me know so we can get this updated. Thanks!`;
       campaignName: req.campaign_name || 'Crew Equipment Inventory Audit',
       auditUrl,
       phone,
+      cleanPhone,
+      defaultMsg,
+      onSentCallback
+    };
+
+    this.renderModalUI(body);
+    modal.classList.add('active');
+  }
+
+  /**
+   * Opens the SMS modal to send a Foreman their complete multi-page Safety Report Card PDF link.
+   */
+  openForemanReportCardSms({
+    foremanName,
+    periodLabel,
+    pageCount = 1,
+    pageSummary = '',
+    gradeLetter = '',
+    gradeScore = null,
+    jhaPct = null,
+    qualityPct = null,
+    weeklyPct = null,
+    driveUrl = '',
+    sharingWarning = '',
+    phone = '',
+    onSentCallback = null
+  } = {}) {
+    const modal = document.getElementById('sms-notification-modal');
+    const body = document.getElementById('sms-notification-modal-body');
+    const titleEl = document.getElementById('sms-notification-modal-title');
+    if (!modal || !body || !foremanName) return;
+
+    if (titleEl) {
+      titleEl.innerHTML = `<span style="font-size: 18px;">📋</span> <span style="font-weight: 700;">SMS Foreman Report Card (${this.escapeHtml(periodLabel || 'Current')})</span>`;
+    }
+    const modalHeader = modal.querySelector('.modal-header');
+    if (modalHeader) {
+      modalHeader.style.background = 'linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%)';
+    }
+    const markBtn = modal.querySelector('.modal-footer .btn-success');
+    if (markBtn) {
+      markBtn.innerHTML = '<span>✅</span> Mark as Sent';
+      markBtn.title = 'Mark this report card SMS as sent without launching messaging app';
+    }
+
+    const foreman = String(foremanName).trim();
+    const firstName = foreman.split(' ')[0] || 'there';
+    const resolvedPhone = String(phone || '').trim() || this.getEmployeePhone(foreman);
+    let cleanPhone = String(resolvedPhone || '').replace(/[^0-9]/g, '');
+    if (cleanPhone.length === 10) cleanPhone = '1' + cleanPhone;
+
+    const metricBits = [];
+    if (gradeLetter && gradeLetter !== 'N/A' && gradeScore !== null) {
+      metricBits.push(`Grade: ${gradeLetter} (${gradeScore}/100)`);
+    }
+    if (jhaPct !== null && jhaPct !== undefined) metricBits.push(`Daily JHA: ${jhaPct}%`);
+    if (qualityPct !== null && qualityPct !== undefined) metricBits.push(`JHA Quality: ${qualityPct}% clean`);
+    if (weeklyPct !== null && weeklyPct !== undefined) metricBits.push(`Weekly Mtg: ${weeklyPct}%`);
+
+    const headlineStats = metricBits.length > 0 ? ` (${metricBits.join(' · ')})` : '';
+    const pagesLabel = pageCount === 1 ? '1 page' : `all ${pageCount} pages`;
+    const linkBlock = driveUrl
+      ? `\n\nView ${pagesLabel} (PDF):\n${driveUrl}`
+      : '';
+    const defaultMsg = `Hi ${firstName}, here is your ${periodLabel || 'current'} Mountain Power Safety Report Card${headlineStats}.${linkBlock}\n\nPlease review and let me know if you have any questions!`;
+
+    this.currentContext = {
+      type: 'foreman_report_card',
+      foreman,
+      firstName,
+      periodLabel: periodLabel || '',
+      pageCount,
+      pageSummary,
+      gradeLetter,
+      gradeScore,
+      driveUrl,
+      sharingWarning,
+      phone: resolvedPhone,
       cleanPhone,
       defaultMsg,
       onSentCallback
@@ -575,13 +653,13 @@ Please let me know so we can get this updated. Thanks!`;
           </div>
         ` : ''}
 
-        <!-- Field iD JHA Quality Fail (EcoOnline — Quality Only) -->
+        <!-- JHA Quality Fail (Quality Only) -->
         ${ctx.hasJhaFail && ctx.jhaFail ? `
           <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
               <label style="display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 800; color: #fbbf24; cursor: pointer; user-select: none;">
                 <input type="checkbox" id="dt-sms-include-jha-fail" ${ctx.includeJhaFail ? 'checked' : ''} onchange="window.smsDialogEngine.toggleSafetySmsOptions()" style="accent-color: #f59e0b; width: 15px; height: 15px;">
-                <span>⚠️ Include Field iD JHA Quality Fail in SMS</span>
+                <span>⚠️ Include JHA Quality Fail in SMS</span>
               </label>
               <div style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                 ${(ctx.jhaFail.categories || []).map(cat => `
@@ -591,7 +669,7 @@ Please let me know so we can get this updated. Thanks!`;
                 `).join('')}
                 ${ctx.jhaFail.ecoLink ? `
                   <a href="${this.escapeHtml(ctx.jhaFail.ecoLink)}" target="_blank" rel="noopener noreferrer" style="font-size: 10.5px; font-weight: 700; color: #60a5fa; text-decoration: underline;">
-                    Field iD ↗
+                    View Link ↗
                   </a>
                 ` : ''}
               </div>
@@ -657,6 +735,61 @@ Please let me know so we can get this updated. Thanks!`;
 
         <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 6px; padding: 8px 12px; font-size: 12px; color: #93c5fd; display: flex; align-items: center; gap: 8px;">
           <span>💡</span> Clicking <strong>Launch SMS App</strong> opens your messaging app with their phone number and private audit link pre-filled (and marks this audit as Sent).
+        </div>
+      `;
+      container.innerHTML = html;
+      return;
+    }
+
+    if (ctx.type === 'foreman_report_card') {
+      const html = `
+        <div style="background-color: var(--bg-primary); border: 1px solid rgba(59, 130, 246, 0.4); border-radius: 8px; padding: 14px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+          <div>
+            <div style="font-size: 16px; font-weight: 800; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span>👷</span> ${this.escapeHtml(ctx.foreman)}
+              ${ctx.gradeLetter && ctx.gradeLetter !== 'N/A' ? `
+                <span style="font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 5px; background: rgba(59, 130, 246, 0.18); border: 1px solid rgba(96, 165, 250, 0.45); color: #93c5fd;">
+                  Grade ${this.escapeHtml(ctx.gradeLetter)}${ctx.gradeScore !== null ? ` (${ctx.gradeScore})` : ''}
+                </span>
+              ` : ''}
+            </div>
+            <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px;">
+              <strong>${this.escapeHtml(ctx.periodLabel || 'Current')} Report Card</strong> · All ${ctx.pageCount} page${ctx.pageCount === 1 ? '' : 's'} PDF${ctx.pageSummary ? ` (${this.escapeHtml(ctx.pageSummary)})` : ''}
+            </div>
+            ${ctx.driveUrl ? `
+              <div style="font-size: 11.5px; color: #93c5fd; margin-top: 4px; word-break: break-all;">
+                🔗 <a href="${this.escapeHtml(ctx.driveUrl)}" target="_blank" rel="noopener noreferrer" style="color: #60a5fa; text-decoration: underline;">${this.escapeHtml(ctx.driveUrl)}</a>
+              </div>
+            ` : `
+              <div style="font-size: 11.5px; color: #fbbf24; margin-top: 4px;">
+                ⚠️ PDF link could not be uploaded (offline or Sync URL unavailable) — summary text only.
+              </div>
+            `}
+            ${ctx.sharingWarning ? `
+              <div style="font-size: 11px; color: #fde68a; margin-top: 3px;">⚠️ ${this.escapeHtml(ctx.sharingWarning)}</div>
+            ` : ''}
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            ${ctx.phone ? `
+              <div style="font-size: 14px; font-weight: 700; color: #60a5fa; background: rgba(59, 130, 246, 0.15); padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(59, 130, 246, 0.3);">
+                📞 ${this.escapeHtml(ctx.phone)}
+              </div>
+            ` : `
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="font-size: 11.5px; color: #f87171;">No phone on file:</span>
+                <input type="tel" class="sheet-search" style="width: 140px; font-size: 12px; padding: 4px 8px;" placeholder="(406) 555-1234" oninput="window.smsDialogEngine.setManualPhone(this.value)">
+              </div>
+            `}
+          </div>
+        </div>
+
+        <div style="margin-bottom: 14px;">
+          <label style="display: block; font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 6px;">💬 Text Message to Foreman (Editable)</label>
+          <textarea id="dt-sms-message-text" rows="8" style="width: 100%; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); padding: 10px; font-family: sans-serif; font-size: 13px; line-height: 1.45; resize: vertical;">${this.escapeHtml(ctx.defaultMsg)}</textarea>
+        </div>
+
+        <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 6px; padding: 8px 12px; font-size: 12px; color: #93c5fd; display: flex; align-items: center; gap: 8px;">
+          <span>💡</span> Clicking <strong>Launch SMS App</strong> opens your messaging app with their phone number and the clickable full-packet PDF link pre-filled.
         </div>
       `;
       container.innerHTML = html;
@@ -975,6 +1108,23 @@ Please let me know so we can get this updated. Thanks!`;
       }
       if (typeof window.showToast === 'function') {
         window.showToast(`📱 Marked equipment audit SMS sent for ${ctx.foreman}`, 'success');
+      }
+      setTimeout(() => {
+        this.closeSmsModal();
+      }, 350);
+      return;
+    }
+
+    if (ctx.type === 'foreman_report_card') {
+      if (typeof ctx.onSentCallback === 'function') {
+        try {
+          await ctx.onSentCallback();
+        } catch (err) {
+          console.warn('foreman_report_card onSentCallback warning:', err);
+        }
+      }
+      if (typeof window.showToast === 'function') {
+        window.showToast(`💬 Recorded ${ctx.periodLabel || ''} Report Card SMS sent to ${ctx.foreman}`, 'success');
       }
       setTimeout(() => {
         this.closeSmsModal();

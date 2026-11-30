@@ -539,6 +539,41 @@ ipcMain.handle('save-html-to-pdf', async (event, { htmlContent, defaultFilename 
   }
 });
 
+ipcMain.handle('render-html-to-pdf-base64', async (event, { htmlContent }) => {
+  let tmpHtmlPath = '';
+  let printWin = null;
+  try {
+    const tmpDir = app.getPath('temp');
+    tmpHtmlPath = path.join(tmpDir, `sa_report_card_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.html`);
+    await fs.promises.writeFile(tmpHtmlPath, String(htmlContent || ''), 'utf8');
+
+    printWin = new BrowserWindow({
+      show: false,
+      webPreferences: { nodeIntegration: false, contextIsolation: true }
+    });
+    await printWin.loadFile(tmpHtmlPath);
+    const pdfBuffer = await printWin.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'Letter',
+      margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }
+    });
+    return {
+      success: true,
+      base64Data: pdfBuffer.toString('base64'),
+      byteLength: pdfBuffer.length
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      try { printWin.close(); } catch {}
+    }
+    if (tmpHtmlPath) {
+      fs.promises.unlink(tmpHtmlPath).catch(() => {});
+    }
+  }
+});
+
 // ==========================================
 // Cert Photo Vault & Document Proof IPC Handlers
 // ==========================================

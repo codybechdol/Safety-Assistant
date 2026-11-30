@@ -2282,10 +2282,10 @@ class SheetNavigator {
         icon = '—';
       }
 
-      // Highlight day pill with amber quality indicator if EcoOnline cited this specific day
+      // Highlight day pill with amber quality indicator if cited on a JHA Quality Fail
       const isQualityFailDay = Boolean(hasJhaFail && jhaFail.affectedDayKeys && jhaFail.affectedDayKeys.has(dayKey) && (canClickPdf || v.startsWith('⏳')));
       if (isQualityFailDay) {
-        title += ` · ⚠️ Field iD Quality Fail: ${this.escapeHtml(jhaFail.qualityComments)}`;
+        title += ` · ⚠️ JHA Quality Fail: ${this.escapeHtml(jhaFail.qualityComments)}`;
       }
 
       return `
@@ -2361,7 +2361,7 @@ class SheetNavigator {
                 ⚡ ${this.escapeHtml(discipline)}
               </span>
               ${hasJhaFail ? `
-                <span class="badge" style="background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); font-size: 9.5px; font-weight: 800; padding: 1px 6px; border-radius: 4px;" title="Field iD JHA Quality Fail: ${this.escapeHtml(jhaFail.qualityComments)}">
+                <span class="badge" style="background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); font-size: 9.5px; font-weight: 800; padding: 1px 6px; border-radius: 4px;" title="JHA Quality Fail: ${this.escapeHtml(jhaFail.qualityComments)}">
                   ⚠️ JHA Fail
                 </span>
               ` : ''}
@@ -2427,12 +2427,12 @@ class SheetNavigator {
             ${renderMeetingPill('Monthly Checklist', 'Monthly Checklist')}
           </div>
 
-          <!-- Field iD JHA Quality Fail Callout (EcoOnline — Quality Only) -->
+          <!-- JHA Quality Fail Callout (Quality Only) -->
           ${hasJhaFail ? `
             <div style="background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 6px; padding: 8px 10px; font-size: 11px;">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 4px;">
                 <span style="font-weight: 800; color: #fbbf24; display: inline-flex; align-items: center; gap: 4px;">
-                  <span>⚠️</span> Field iD JHA Quality Fail
+                  <span>⚠️</span> JHA Quality Fail
                 </span>
                 <div style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;">
                   ${(jhaFail.categories || []).map(cat => `
@@ -2441,8 +2441,8 @@ class SheetNavigator {
                     </span>
                   `).join('')}
                   ${jhaFail.ecoLink ? `
-                    <a href="${this.escapeHtml(jhaFail.ecoLink)}" target="_blank" rel="noopener noreferrer" style="font-size: 10px; font-weight: 700; color: #60a5fa; text-decoration: underline;" title="Open in EcoOnline Field iD">
-                      Field iD ↗
+                    <a href="${this.escapeHtml(jhaFail.ecoLink)}" target="_blank" rel="noopener noreferrer" style="font-size: 10px; font-weight: 700; color: #60a5fa; text-decoration: underline;" title="Open JHA Quality Fail link">
+                      View Link ↗
                     </a>
                   ` : ''}
                 </div>
@@ -2466,7 +2466,7 @@ class SheetNavigator {
                         <span>✅</span> Missing Notified ${this.escapeHtml(cleanNotifDate)}
                       </span>
                       <button class="btn btn-secondary" style="padding: 3px 9px; font-size: 11px; font-weight: 800; color: #fbbf24; border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.16); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"
-                              onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}', { focusJhaFailOnly: true });}" title="Send follow-up SMS for Wednesday's Field iD JHA Quality Fail">
+                              onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}', { focusJhaFailOnly: true });}" title="Send follow-up SMS for JHA Quality Fail">
                         <span>⚠️</span> Text JHA Fail
                       </button>
                     `;
@@ -2487,7 +2487,7 @@ class SheetNavigator {
                       <span>⚠️</span> ${missingItems.length} Missing + JHA Fail
                     </span>
                     <button class="btn btn-secondary" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); background: rgba(239, 68, 68, 0.14); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"
-                            onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}');}" title="Send combined SMS for Missing Reports + Field iD JHA Quality Fail">
+                            onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}');}" title="Send combined SMS for Missing Reports + JHA Quality Fail">
                       <span>📱</span> Text Foreman (Missing + Fail)
                     </button>
                   `;
@@ -2500,7 +2500,7 @@ class SheetNavigator {
                         <span>✅</span> JHA Fail Notified ${this.escapeHtml(cleanJhaFailNotifDate)}
                       </span>
                       <button class="btn btn-secondary" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #60a5fa; border-color: rgba(96, 165, 250, 0.4); background: rgba(96, 165, 250, 0.12); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"
-                              onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}', { focusJhaFailOnly: true });}" title="Text Foreman again about JHA quality fail">
+                              onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}', { focusJhaFailOnly: true });}" title="Text Foreman again about JHA Quality Fail">
                         <span>💬</span> Text Again
                       </button>
                     `;
@@ -2510,7 +2510,7 @@ class SheetNavigator {
                       <span>⚠️</span> JHA Quality Fail
                     </span>
                     <button class="btn btn-secondary" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.14); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"
-                            onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}', { focusJhaFailOnly: true });}" title="Send SMS to Foreman about Field iD JHA quality fail">
+                            onclick="if(window.smsDialogEngine){window.smsDialogEngine.openSafetyMissingSms('${this.escapeJs(foreman)}', '${this.escapeJs(jobNum)}', '${this.escapeJs(weekVal)}', { focusJhaFailOnly: true });}" title="Send SMS to Foreman about JHA Quality Fail">
                       <span>📱</span> Text Foreman (JHA Fail)
                     </button>
                   `;

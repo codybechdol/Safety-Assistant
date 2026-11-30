@@ -466,7 +466,7 @@
             <button class="btn btn-secondary" id="btn-recalculate-compliance" style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;" onclick="window.safetyComplianceEngine.runRecalculateCompliance()" title="Recalculate Safety Compliance matrix from logged data and refresh view">
               <span>🔄</span> Recalculate
             </button>
-            <button class="btn btn-secondary" id="btn-scan-jha-failures" style="font-size: 12px; font-weight: 700; border-color: rgba(245, 158, 11, 0.55); color: #fcd34d; background: rgba(245, 158, 11, 0.1); display: flex; align-items: center; gap: 6px;" onclick="window.safetyComplianceEngine.scanJhaFailureEmails({ allHistory: event.shiftKey })" title="Scan Gmail for EcoOnline Field iD weekly JHA Failure emails (auto-backfills on first run; hold Shift + click to force full archive scan)">
+            <button class="btn btn-secondary" id="btn-scan-jha-failures" style="font-size: 12px; font-weight: 700; border-color: rgba(245, 158, 11, 0.55); color: #fcd34d; background: rgba(245, 158, 11, 0.1); display: flex; align-items: center; gap: 6px;" onclick="window.safetyComplianceEngine.scanJhaFailureEmails({ allHistory: event.shiftKey })" title="Scan Gmail for weekly JHA Quality Fail emails (auto-backfills on first run; hold Shift + click to force full archive scan)">
               <span>⚠️</span> JHA Fails
             </button>
             <button class="btn btn-primary" id="btn-process-safety-emails" style="font-size: 12px; font-weight: 700; background: linear-gradient(135deg, #10b981 0%, #059669 100%); border: none; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 6px rgba(16, 185, 129, 0.3);" onclick="window.safetyComplianceEngine.openProcessEmailsModal()">
@@ -3743,14 +3743,14 @@
   <script src="js/crew-import.js?v=20261111_02"></script>
   <script src="js/crew-planning.js?v=20261124_02"></script>
   <script src="js/item-stats.js?v=20261027_01"></script>
-  <script src="js/sms-dialog.js?v=20261126_01"></script>
+  <script src="js/sms-dialog.js?v=20261130_02"></script>
   <script src="js/employee-profile.js?v=20261124_01"></script>
   <script src="js/safety-emails.js?v=20261126_01"></script>
   <script src="js/certs-config.js?v=20261027_01"></script>
   <script src="js/cpr-roster.js?v=20261027_01"></script>
   <script src="js/certs-import.js?v=20261027_01"></script>
   <script src="js/time-breakdown.js?v=20261109_02"></script>
-  <script src="js/sheets.js?v=20261126_03"></script>
+  <script src="js/sheets.js?v=20261130_02"></script>
   <script src="js/history.js?v=20261109_02"></script>
   <script src="js/history-issues.js?v=20261027_01"></script>
   <script src="js/previous-employees.js?v=20261027_01"></script>
@@ -3773,7 +3773,7 @@
   <script src="js/incident-reports.js?v=20261116_01"></script>
   <script src="js/site-audits.js?v=20261119_02"></script>
   <script src="js/equipment-audits.js?v=20261123_01"></script>
-  <script src="js/foreman-report-card.js?v=20261126_03"></script>
+  <script src="js/foreman-report-card.js?v=20261130_02"></script>
   <script src="js/weekly-summary.js?v=20261014_03"></script>
   <script src="js/fiscal-year.js?v=20261001_04"></script>
   <script src="js/location-approvals.js?v=20261109_02"></script>

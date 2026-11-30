@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   openPdfExternally: (base64Data, filename) => ipcRenderer.invoke('open-pdf-externally', { base64Data, filename }),
   savePdfToFile: (base64Data, defaultFilename) => ipcRenderer.invoke('save-pdf-to-file', { base64Data, defaultFilename }),
   saveHtmlToPdf: (htmlContent, defaultFilename) => ipcRenderer.invoke('save-html-to-pdf', { htmlContent, defaultFilename }),
+  renderHtmlToPdfBase64: (htmlContent) => ipcRenderer.invoke('render-html-to-pdf-base64', { htmlContent }),
   forceFocusWindow: () => ipcRenderer.invoke('force-focus-window'),
   showNativeAlertSync: (msg) => ipcRenderer.sendSync('show-native-alert-sync', msg),
   showNativeConfirmSync: (msg) => ipcRenderer.sendSync('show-native-confirm-sync', msg),

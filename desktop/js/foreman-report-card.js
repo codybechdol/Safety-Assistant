@@ -3320,7 +3320,7 @@ class ForemanReportCardEngine {
                 return `
                   <div class="frc-card-metric-row" style="opacity:0.75;">
                     <div class="frc-card-metric-top">
-                      <span class="frc-card-metric-lbl">JHA Quality (Field iD)</span>
+                      <span class="frc-card-metric-lbl">JHA Quality</span>
                       <span class="frc-card-metric-pct" style="color:#64748b;font-weight:700;font-size:10.5px;">N/A</span>
                     </div>
                   </div>
@@ -3332,7 +3332,7 @@ class ForemanReportCardEngine {
               const deltaHtml = delta !== null
                 ? `<span style="color:${delta > 0 ? '#4ade80' : (delta < 0 ? '#f87171' : '#94a3b8')};font-weight:800;margin-left:4px;">${delta > 0 ? `+${delta}%` : (delta < 0 ? `${delta}%` : 'avg')}</span>`
                 : '';
-              const qTitle = `Field iD JHA Quality: ${jq.passedWeeks}/${jq.evaluatedWeeks} clean weeks (${failCount} quality fail${failCount === 1 ? '' : 's'}). Click to view failure list.`;
+              const qTitle = `JHA Quality: ${jq.passedWeeks}/${jq.evaluatedWeeks} clean weeks (${failCount} JHA quality fail${failCount === 1 ? '' : 's'}). Click to view failure list.`;
               return `
                 <div class="frc-card-metric-row" style="cursor:pointer;"
                      onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(fm.name)}')"
@@ -3360,7 +3360,18 @@ class ForemanReportCardEngine {
 
         <div class="frc-card-footer">
           <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${footerLeftHtml}</div>
-          <span class="frc-card-open-cue">Open Report Card →</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;" onclick="event.stopPropagation();">
+            ${(() => {
+              const sentRec = this.getReportSentInfo(fm.name, period);
+              const smsTitle = sentRec && sentRec.smsDate ? `SMS full report card PDF link (last sent ${sentRec.smsDate})` : `SMS all pages (PDF link) to ${fm.name}`;
+              const emailTitle = sentRec && sentRec.emailDate ? `Email full report card PDF (last sent ${sentRec.emailDate})` : `Email all pages (PDF attachment) to ${fm.name}`;
+              return `
+                <button type="button" class="btn btn-secondary" style="padding:2px 7px;font-size:10.5px;font-weight:700;border-color:${sentRec && sentRec.smsDate ? 'rgba(52,211,153,0.45)' : 'rgba(56,189,248,0.4)'};color:${sentRec && sentRec.smsDate ? '#6ee7b7' : '#7dd3fc'};background:rgba(15,23,42,0.55);" onclick="window.foremanReportCardEngine.openSmsReportModal('${this.escapeJs(fm.name)}')" title="${this.escapeHtml(smsTitle)}">💬${sentRec && sentRec.smsDate ? ` ${this.escapeHtml(sentRec.smsDate)}` : ''}</button>
+                <button type="button" class="btn btn-secondary" style="padding:2px 7px;font-size:10.5px;font-weight:700;border-color:${sentRec && sentRec.emailDate ? 'rgba(52,211,153,0.45)' : 'rgba(129,140,248,0.45)'};color:${sentRec && sentRec.emailDate ? '#6ee7b7' : '#c7d2fe'};background:rgba(15,23,42,0.55);" onclick="window.foremanReportCardEngine.openEmailReportModal('${this.escapeJs(fm.name)}')" title="${this.escapeHtml(emailTitle)}">📧${sentRec && sentRec.emailDate ? ` ${this.escapeHtml(sentRec.emailDate)}` : ''}</button>
+              `;
+            })()}
+            <span class="frc-card-open-cue" onclick="window.foremanReportCardEngine.openForemanBook('${this.escapeJs(fm.name)}')">Open →</span>
+          </div>
         </div>
       </div>
     `;
@@ -3604,7 +3615,29 @@ class ForemanReportCardEngine {
               <span class="frc-dot frc-dot-previous"></span> Previous (${rc.previous})
             </button>
           </div>
-          <div>${viewingPill}</div>
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+            ${(() => {
+              const allPagesCount = this.buildPagesForForeman(foreman, { includeAllStatuses: true }).length;
+              const sentRec = this.getReportSentInfo(foreman.name, model.period);
+              const smsSentBit = sentRec && sentRec.smsDate ? ` · ${sentRec.smsDate}` : '';
+              const emailSentBit = sentRec && sentRec.emailDate ? ` · ${sentRec.emailDate}` : '';
+              return `
+                <button type="button" id="frc-book-sms-btn" class="btn btn-secondary"
+                        style="font-size:11.5px;font-weight:700;padding:4px 10px;border-color:${sentRec && sentRec.smsDate ? 'rgba(52,211,153,0.55)' : 'rgba(56,189,248,0.5)'};color:${sentRec && sentRec.smsDate ? '#6ee7b7' : '#7dd3fc'};background:${sentRec && sentRec.smsDate ? 'rgba(16,185,129,0.14)' : 'rgba(14,165,233,0.14)'};display:inline-flex;align-items:center;gap:5px;"
+                        onclick="window.foremanReportCardEngine.openSmsReportModal('${this.escapeJs(foreman.name)}')"
+                        title="Generate PDF of all ${allPagesCount} pages for ${this.escapeHtml(foreman.name)}, upload shareable Drive link, and open SMS dialog">
+                  <span>💬</span> SMS Report (${allPagesCount}p${this.escapeHtml(smsSentBit)})
+                </button>
+                <button type="button" id="frc-book-email-btn" class="btn btn-secondary"
+                        style="font-size:11.5px;font-weight:700;padding:4px 10px;border-color:${sentRec && sentRec.emailDate ? 'rgba(52,211,153,0.55)' : 'rgba(129,140,248,0.55)'};color:${sentRec && sentRec.emailDate ? '#6ee7b7' : '#c7d2fe'};background:${sentRec && sentRec.emailDate ? 'rgba(16,185,129,0.14)' : 'rgba(99,102,241,0.16)'};display:inline-flex;align-items:center;gap:5px;"
+                        onclick="window.foremanReportCardEngine.openEmailReportModal('${this.escapeJs(foreman.name)}')"
+                        title="Email PDF of all ${allPagesCount} pages directly to ${this.escapeHtml(foreman.name)} via Gmail">
+                  <span>📧</span> Email Report (${allPagesCount}p${this.escapeHtml(emailSentBit)})
+                </button>
+              `;
+            })()}
+            ${viewingPill}
+          </div>
         </div>
 
         <!-- Top Book Control Strip (Status Filters + Dossier Paging Bar) -->
@@ -4451,12 +4484,12 @@ class ForemanReportCardEngine {
           ${coAvg && coAvg.avgJobsWorked > 0 ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgJobsWorked}</div>` : ''}
         </div>
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
-             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}')" title="Click to view Field iD JHA Quality Fails in ${this.escapeHtml(period.shortLabel)}"` : ''}
+             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}')" title="Click to view JHA Quality Fails in ${this.escapeHtml(period.shortLabel)}"` : ''}
              style="border:1.5px solid ${(t.jhaFailsCount || 0) > 0 ? '#fcd34d' : '#cbd5e1'};border-radius:6px;padding:10px 10px;background:${(t.jhaFailsCount || 0) > 0 ? '#fffbeb' : '#ffffff'};text-align:center;">
           <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;">JHA Quality Fails</div>
           <div style="font-size:21px;font-weight:900;color:${(t.jhaFailsCount || 0) > 0 ? '#b45309' : '#15803d'};margin:2px 0;">${t.jhaFailsCount || 0}</div>
           <div style="font-size:9.5px;color:${(t.jhaFailsCount || 0) > 0 ? '#b45309' : '#15803d'};font-weight:700;">
-            ${(t.jhaFailsCount || 0) === 0 ? (foreman.jhaQuality && foreman.jhaQuality.evaluatedWeeks > 0 ? '100% clean ✓' : 'None logged') : `${foreman.jhaQuality && foreman.jhaQuality.passRatePct !== null ? `${foreman.jhaQuality.passRatePct}% clean` : 'Field iD'}`}${!isPrint && (t.jhaFailsCount || 0) > 0 ? ' · <span style="color:#b45309;text-decoration:underline;">View →</span>' : ''}
+            ${(t.jhaFailsCount || 0) === 0 ? (foreman.jhaQuality && foreman.jhaQuality.evaluatedWeeks > 0 ? '100% clean ✓' : 'None logged') : `${foreman.jhaQuality && foreman.jhaQuality.passRatePct !== null ? `${foreman.jhaQuality.passRatePct}% clean` : 'JHA Quality'}`}${!isPrint && (t.jhaFailsCount || 0) > 0 ? ' · <span style="color:#b45309;text-decoration:underline;">View →</span>' : ''}
           </div>
           ${coAvg && coAvg.jhaQualityPassPct !== null ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Avg: ${coAvg.avgJhaFails} (${coAvg.jhaQualityPassPct}%)</div>` : ''}
         </div>
@@ -4511,12 +4544,12 @@ class ForemanReportCardEngine {
       ` : ''}
 
       ${foreman.jhaFailures && foreman.jhaFailures.length > 0 ? `
-        <!-- Field iD JHA Quality Summary Strip (Separate Quality Metric) -->
+        <!-- JHA Quality Fail Summary Strip (Separate Quality Metric) -->
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
-             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}')" title="Click to view all Field iD JHA quality failure details"` : ''}
+             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}')" title="Click to view all JHA Quality Fail details"` : ''}
              style="border:1.5px solid #fcd34d;background:#fffbeb;border-radius:6px;padding:8px 12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:11px;color:#78350f;">
-            <strong style="color:#92400e;">🚩 Field iD JHA Quality (${foreman.jhaQuality.passRatePct !== null ? `${foreman.jhaQuality.passRatePct}% Clean · ` : ''}${foreman.jhaFailures.length} Fail${foreman.jhaFailures.length === 1 ? '' : 's'}):</strong>
+            <strong style="color:#92400e;">🚩 JHA Quality Fail (${foreman.jhaQuality.passRatePct !== null ? `${foreman.jhaQuality.passRatePct}% Clean · ` : ''}${foreman.jhaFailures.length} Fail${foreman.jhaFailures.length === 1 ? '' : 's'}):</strong>
             ${(foreman.jhaFailCategories || []).map(c => `
               <span style="display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:10px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:10px;font-weight:800;">
                 ${this.escapeHtml(c.label)} (${c.count})
@@ -4619,7 +4652,7 @@ class ForemanReportCardEngine {
                     &nbsp;/&nbsp;
                     <span ${!isPrint && j.incidents.length > 0 ? `onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('incidents', '${this.escapeJs(foreman.name)}', '${this.escapeJs(j.jobNumber)}')" style="color:#b91c1c;cursor:pointer;text-decoration:underline dotted;" title="Click to view ${j.incidents.length} incident report(s) on ${this.escapeHtml(j.jobNumber)}"` : `title="Incident Reports" style="color:${j.incidents.length > 0 ? '#b91c1c' : '#64748b'};"`}>⚠️ ${j.incidents.length}</span>
                     &nbsp;/&nbsp;
-                    <span ${!isPrint && (j.jhaFailures || []).length > 0 ? `onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}', '${this.escapeJs(j.jobNumber)}')" style="color:#b45309;cursor:pointer;text-decoration:underline dotted;" title="Click to view ${j.jhaFailures.length} Field iD JHA quality fail(s) on ${this.escapeHtml(j.jobNumber)}"` : `title="Field iD JHA Quality Fails" style="color:${(j.jhaFailures || []).length > 0 ? '#b45309' : '#64748b'};"`}>🚩 ${(j.jhaFailures || []).length}</span>
+                    <span ${!isPrint && (j.jhaFailures || []).length > 0 ? `onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}', '${this.escapeJs(j.jobNumber)}')" style="color:#b45309;cursor:pointer;text-decoration:underline dotted;" title="Click to view ${j.jhaFailures.length} JHA Quality Fail(s) on ${this.escapeHtml(j.jobNumber)}"` : `title="JHA Quality Fails" style="color:${(j.jhaFailures || []).length > 0 ? '#b45309' : '#64748b'};"`}>🚩 ${(j.jhaFailures || []).length}</span>
                   </td>
                   ${canEdit ? `
                     <td style="border:1px solid #cbd5e1;padding:6px 6px;text-align:center;" class="frc-no-print" onclick="event.stopPropagation();">
@@ -5046,7 +5079,7 @@ class ForemanReportCardEngine {
         ${this.renderMetricCardHtml('Monthly Inspection', 'month', 'months', job.monthly, '≥4 consec. wks · Due by 7th of next mo', coAvg ? coAvg.monthly : null)}
       </div>
 
-      <!-- Job Site Audits, Incident Reports & Field iD JHA Quality Fails Strip -->
+      <!-- Job Site Audits, Incident Reports & JHA Quality Fails Strip -->
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;">
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
              ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('audits', '${this.escapeJs(foreman.name)}', '${this.escapeJs(job.jobNumber)}')" title="Click to view site audits for Job ${this.escapeHtml(job.jobNumber)}"` : ''}
@@ -5092,14 +5125,14 @@ class ForemanReportCardEngine {
         </div>
 
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
-             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}', '${this.escapeJs(job.jobNumber)}')" title="Click to view Field iD JHA quality fails for Job ${this.escapeHtml(job.jobNumber)}"` : ''}
+             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}', '${this.escapeJs(job.jobNumber)}')" title="Click to view JHA Quality Fails for Job ${this.escapeHtml(job.jobNumber)}"` : ''}
              style="border:1px solid ${(job.jhaFailures || []).length > 0 ? '#fcd34d' : '#cbd5e1'};border-radius:5px;padding:8px 11px;background:${(job.jhaFailures || []).length > 0 ? '#fffbeb' : '#f8fafc'};">
           <div style="font-size:10.5px;font-weight:800;color:${(job.jhaFailures || []).length > 0 ? '#b45309' : '#15803d'};text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;">
             <span>🚩 JHA Quality Fails</span>
             <span>${(job.jhaFailures || []).length}${!isPrint && (job.jhaFailures || []).length > 0 ? ' · <span style="font-size:9.5px;color:#b45309;text-transform:none;text-decoration:underline;">View →</span>' : ''}</span>
           </div>
           ${(job.jhaFailures || []).length === 0 ? `
-            <div style="font-size:10.5px;color:#166534;font-weight:600;margin-top:4px;">${job.jhaQuality && job.jhaQuality.evaluatedWeeks > 0 ? `✓ 100% clean (${job.jhaQuality.evaluatedWeeks} wk${job.jhaQuality.evaluatedWeeks === 1 ? '' : 's'}) in Field iD.` : 'No JHA quality fails logged.'}</div>
+            <div style="font-size:10.5px;color:#166534;font-weight:600;margin-top:4px;">${job.jhaQuality && job.jhaQuality.evaluatedWeeks > 0 ? `✓ 100% clean (${job.jhaQuality.evaluatedWeeks} wk${job.jhaQuality.evaluatedWeeks === 1 ? '' : 's'}).` : 'No JHA Quality Fails logged.'}</div>
           ` : `
             <div style="margin-top:5px;display:flex;flex-direction:column;gap:3px;">
               ${job.jhaFailures.slice(0, 3).map(jf => `
@@ -5157,7 +5190,7 @@ class ForemanReportCardEngine {
                   <td style="border:1px solid #cbd5e1;padding:4px 7px;font-weight:700;white-space:nowrap;">
                     ${this.escapeHtml(w.weekStartStr)}
                     ${w.reattributedFrom ? `<span title="Foreman verified via JHA Log (Safety Compliance listed ${this.escapeHtml(w.reattributedFrom)})" style="margin-left:4px;font-size:9px;font-weight:700;background:#e0e7ff;color:#3730a3;border:1px solid #c7d2fe;border-radius:4px;padding:0 4px;">JHA Log</span>` : ''}
-                    ${wkFail ? `<span title="Field iD JHA Quality Fail: ${this.escapeHtml(wkFail.qualityComments)}" style="margin-left:4px;font-size:9px;font-weight:800;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:4px;padding:0 4px;">🚩 Fail</span>` : ''}
+                    ${wkFail ? `<span title="JHA Quality Fail: ${this.escapeHtml(wkFail.qualityComments)}" style="margin-left:4px;font-size:9px;font-weight:800;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:4px;padding:0 4px;">🚩 Fail</span>` : ''}
                     ${isAllMissingWeek ? (canEdit
                       ? `<button type="button" class="frc-verify-sched-btn frc-no-print" onclick="window.foremanReportCardEngine.markWeekDidNotWork('${this.escapeJs(job.jobNumber)}', '${this.escapeJs(w.weekStartStr)}')" title="Every scheduled day this week is ❌ Missing with 0 submissions — crew may not have worked. Click to mark the whole week DNW (Did Not Work).">⚠️ Verify? Mark DNW</button>`
                       : `<span title="Every scheduled day this week is ❌ Missing with 0 submissions — verify whether crew worked" style="margin-left:4px;font-size:9px;font-weight:800;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:4px;padding:0 4px;">⚠️ Verify schedule</span>`
@@ -5170,7 +5203,7 @@ class ForemanReportCardEngine {
                 ${wkFail ? `
                   <tr style="background:#fffbeb;">
                     <td colspan="10" style="border:1px solid #fcd34d;border-top:none;padding:3px 9px;font-size:9.5px;color:#92400e;font-weight:600;">
-                      ↳ <strong>Field iD JHA Quality Fail</strong> (${this.escapeHtml((wkFail.categories || []).join(', '))}): ${this.escapeHtml(wkFail.qualityComments)}
+                      ↳ <strong>JHA Quality Fail</strong> (${this.escapeHtml((wkFail.categories || []).join(', '))}): ${this.escapeHtml(wkFail.qualityComments)}
                     </td>
                   </tr>
                 ` : ''}
@@ -5204,7 +5237,7 @@ class ForemanReportCardEngine {
 
     const accentColor = isJhaFails ? '#fbbf24' : (isIncidents ? '#f87171' : '#38bdf8');
     const titleIcon = isJhaFails ? '🚩' : (isIncidents ? '⚠️' : '📋');
-    const titleNoun = isJhaFails ? 'Field iD JHA Quality Fails' : (isIncidents ? 'Incident Reports' : 'Site Audits');
+    const titleNoun = isJhaFails ? 'JHA Quality Fails' : (isIncidents ? 'Incident Reports' : 'Site Audits');
     const scopeLabel = targetJob
       ? `Job ${targetJob.jobNumber}${targetJob.jobName ? ` (${targetJob.jobName})` : ''} · ${foreman.name}`
       : `${foreman.name} · All Crew / Attributed ${period.shortLabel}`;
@@ -5217,7 +5250,7 @@ class ForemanReportCardEngine {
             ${isJhaFails ? 'Zero JHA Quality Fails Logged' : (isIncidents ? 'Zero Incident Reports Logged' : 'No Site Audits Logged')}
           </div>
           <div style="font-size:12px;">
-            No ${isJhaFails ? 'Field iD JHA quality failures' : (isIncidents ? 'incidents' : 'site audits')} were recorded for <strong>${this.escapeHtml(scopeLabel)}</strong> during ${this.escapeHtml(period.displayRangeStr)}.
+            No ${isJhaFails ? 'JHA Quality Fails' : (isIncidents ? 'incidents' : 'site audits')} were recorded for <strong>${this.escapeHtml(scopeLabel)}</strong> during ${this.escapeHtml(period.displayRangeStr)}.
           </div>
         </div>
       `
@@ -5235,7 +5268,7 @@ class ForemanReportCardEngine {
                     <a href="${this.escapeHtml(rec.ecoLink)}" target="_blank" rel="noopener noreferrer"
                        class="btn btn-secondary"
                        style="font-size:11px;font-weight:700;padding:4px 10px;border-color:rgba(245,158,11,0.45);color:#fde68a;background:rgba(245,158,11,0.14);border-radius:5px;text-decoration:none;display:inline-flex;align-items:center;gap:4px;">
-                      <span>🔗</span> Open in Field iD ↗
+                      <span>🔗</span> View Link ↗
                     </a>
                   ` : ''}
                 </div>
@@ -5251,7 +5284,7 @@ class ForemanReportCardEngine {
                 </div>
                 ${rec.hadNoJhaStripped ? `
                   <div style="font-size:10.5px;color:#94a3b8;font-style:italic;">
-                    ℹ️ EcoOnline's raw note also mentioned a missing JHA, which is excluded here — Safety Assistant's compliance records remain the sole source of truth for submitted vs. missing JHAs.
+                    ℹ️ The raw quality report also mentioned a missing JHA, which is excluded here — Safety Assistant's compliance records remain the sole source of truth for submitted vs. missing JHAs.
                   </div>
                 ` : ''}
               </div>
@@ -6009,7 +6042,7 @@ class ForemanReportCardEngine {
             <label style="font-size:12.5px;font-weight:700;color:#e2e8f0;">📋 Daily JHA Submission &amp; Timeliness (%)</label>
             <input type="number" id="frc-wt-jha" min="0" max="100" value="${w.jhaWeight}" oninput="window.foremanReportCardEngine.updateGradingWeightsTotalPreview()" style="padding:6px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:13px;font-weight:700;text-align:right;">
 
-            <label style="font-size:12.5px;font-weight:700;color:#fde68a;">🚩 JHA Quality — EcoOnline Field iD (%)</label>
+            <label style="font-size:12.5px;font-weight:700;color:#fde68a;">🚩 JHA Quality (%)</label>
             <input type="number" id="frc-wt-quality" min="0" max="100" value="${w.qualityWeight}" oninput="window.foremanReportCardEngine.updateGradingWeightsTotalPreview()" style="padding:6px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#fde68a;font-size:13px;font-weight:700;text-align:right;">
 
             <label style="font-size:12.5px;font-weight:700;color:#e2e8f0;">🗣️ Weekly Safety Meeting (%)</label>
@@ -6107,6 +6140,530 @@ class ForemanReportCardEngine {
     setVal('frc-wt-late', d.lateCreditPct);
     setVal('frc-wt-mindays', d.minDaysForFullConfidence);
     this.updateGradingWeightsTotalPreview();
+  }
+
+  // =========================================================================
+  // Email & SMS Delivery of Full Multi-Page Individual Foreman Report Card
+  // =========================================================================
+
+  _getReportSentMap() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('sa_frc_sent_log');
+        return raw ? JSON.parse(raw) : {};
+      }
+    } catch (e) {}
+    return {};
+  }
+
+  _getReportSentKey(foremanName, period) {
+    const p = period || (this.cachedModel ? this.cachedModel.period : null);
+    const pKey = p ? `${p.mode}_${p.year}` : `${this.periodMode}_${this.selectedYear || ''}`;
+    return `${String(foremanName || '').trim().toLowerCase()}|${pKey}`;
+  }
+
+  getReportSentInfo(foremanName, period = null) {
+    const map = this._getReportSentMap();
+    return map[this._getReportSentKey(foremanName, period)] || null;
+  }
+
+  recordReportSent(foremanName, period, channel, extra = {}) {
+    try {
+      const map = this._getReportSentMap();
+      const key = this._getReportSentKey(foremanName, period);
+      const prev = map[key] || {};
+      const now = new Date();
+      const shortDate = `${now.getMonth() + 1}/${now.getDate()}`;
+      if (channel === 'email') {
+        prev.emailDate = shortDate;
+        prev.emailAt = Date.now();
+        if (extra.to) prev.lastEmailTo = extra.to;
+      } else if (channel === 'sms') {
+        prev.smsDate = shortDate;
+        prev.smsAt = Date.now();
+        if (extra.driveUrl) prev.lastDriveUrl = extra.driveUrl;
+      }
+      map[key] = prev;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('sa_frc_sent_log', JSON.stringify(map));
+      }
+    } catch (e) {}
+  }
+
+  /**
+   * Looks up all available contact channels (phone, MP Email, personal Email, Notification Emails)
+   * for a foreman across Employees and Previous Employees tables.
+   */
+  getForemanContactInfo(foremanName) {
+    const targetName = String(foremanName || '').trim();
+    const aliasMap = this.buildEmployeeAliasLookup();
+    const canonicalTarget = this.resolveCanonicalName(targetName, aliasMap) || targetName;
+    const normLow = canonicalTarget.toLowerCase();
+
+    const findRowIn = (tblKey) => {
+      const tbl = this.db ? this.db.getTable(tblKey) : null;
+      if (!tbl || !Array.isArray(tbl.rows)) return null;
+      return tbl.rows.find(r => {
+        const raw = String(r['Employee Name'] || r['Name'] || '').trim();
+        if (!raw) return false;
+        const can = this.resolveCanonicalName(raw, aliasMap) || raw;
+        return can.toLowerCase() === normLow || raw.toLowerCase() === targetName.toLowerCase();
+      }) || null;
+    };
+
+    const row = findRowIn('employees') || findRowIn('previous_employees') || null;
+    if (!row) {
+      return { phone: '', primaryEmail: '', mpEmail: '', personalEmail: '', notificationEmails: '', allEmails: [] };
+    }
+
+    const phone = String(row['Phone Number'] || row['Phone'] || '').trim();
+    const mpEmail = String(row['MP Email'] || '').trim();
+    const personalEmail = String(row['Email Address'] || row['Email'] || '').trim();
+    const notificationEmails = String(row['Notification Emails'] || '').trim();
+
+    const seen = new Set();
+    const allEmails = [];
+    const pushEmails = (raw, label) => {
+      String(raw || '').split(/[;,]+/).map(s => s.trim()).filter(s => s && s.includes('@')).forEach(em => {
+        const low = em.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          allEmails.push({ label, email: em });
+        }
+      });
+    };
+
+    pushEmails(notificationEmails, 'Notification');
+    pushEmails(mpEmail, 'MP Email');
+    pushEmails(personalEmail, 'Personal');
+
+    const primaryEmail = allEmails.length > 0 ? allEmails[0].email : '';
+    return { phone, primaryEmail, mpEmail, personalEmail, notificationEmails, allEmails };
+  }
+
+  /**
+   * Builds the complete print-ready HTML packet containing ALL pages for a single foreman
+   * (Page 1 Cover, Page 2 Current State if applicable, and Pages 3..N for ALL jobs in period).
+   */
+  buildForemanPacketHtml(foremanName, { includeAllStatuses = true } = {}) {
+    const model = this.cachedModel || this.buildDataModel();
+    const fm = model.foremenMap.get(foremanName);
+    if (!fm) return null;
+
+    const pages = this.buildPagesForForeman(fm, { includeAllStatuses });
+    const pagesHtml = [];
+    const pageLabels = [];
+
+    pages.forEach((p, idx) => {
+      let body = '';
+      if (p.type === 'cover') {
+        body = this.renderCoverPageHtml(fm, model.period, pages, { isPrint: true, companyAverages: model.companyAverages });
+      } else if (p.type === 'current_state') {
+        body = this.renderCurrentStatePageHtml(fm, model.period, { isPrint: true });
+      } else {
+        body = this.renderJobReportCardHtml(fm, p.job, model.period, { isPrint: true, companyAverages: model.companyAverages });
+      }
+      pagesHtml.push(`<div class="frc-print-page">${body}</div>`);
+      pageLabels.push(`P${idx + 1}: ${p.shortLabel}`);
+    });
+
+    const docTitle = `Mountain Power — Foreman Report Card: ${fm.name} (${model.period.shortLabel})`;
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>${this.escapeHtml(docTitle)}</title>
+  <style>
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    @page { size: letter; margin: 0.4in; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      margin: 0;
+      padding: 16px;
+      color: #0f172a;
+      background: #ffffff;
+    }
+    .frc-print-page {
+      page-break-after: always;
+      break-after: page;
+      padding: 4px 0;
+    }
+    .frc-print-page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+    .frc-member-block, tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .frc-no-print { display: none !important; }
+    @media print {
+      body { padding: 0 !important; }
+      .frc-print-page { page-break-after: always !important; break-after: page !important; }
+      .frc-print-page:last-child { page-break-after: auto !important; break-after: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  ${pagesHtml.join('\n')}
+</body>
+</html>`;
+
+    const dateStr = this.formatIsoDate(model.period.today);
+    const periodSlug = model.period.shortLabel.replace(/\s+/g, '');
+    const fmSlug = fm.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const filename = `Foreman_Report_Card_${fmSlug}_${periodSlug}_${dateStr}.pdf`;
+
+    return {
+      html,
+      foreman: fm,
+      model,
+      pages,
+      pageCount: pages.length,
+      pageLabels,
+      filename
+    };
+  }
+
+  /**
+   * Renders ALL pages for the specified foreman into a base64 multi-page PDF via Electron printToPDF
+   * (with clean HTML fallback when running in a standard browser without desktopAPI).
+   */
+  async generateForemanPdfBase64(foremanName) {
+    const packet = this.buildForemanPacketHtml(foremanName, { includeAllStatuses: true });
+    if (!packet) return null;
+
+    let pdfBase64 = '';
+    let byteLength = 0;
+    if (typeof window !== 'undefined' && window.desktopAPI && typeof window.desktopAPI.renderHtmlToPdfBase64 === 'function') {
+      try {
+        const res = await window.desktopAPI.renderHtmlToPdfBase64(packet.html);
+        if (res && res.success && res.base64Data) {
+          pdfBase64 = res.base64Data;
+          byteLength = res.byteLength || 0;
+        }
+      } catch (err) {
+        console.warn('[ForemanReportCard] Electron PDF render fallback to HTML:', err);
+      }
+    }
+
+    return {
+      ...packet,
+      pdfBase64,
+      byteLength
+    };
+  }
+
+  _formatMetricSummaryForMessage(stats, unitShort) {
+    if (!stats || !stats.expected) return '';
+    return `${stats.submittedPct}% submitted (${stats.onTimePct}% on-time · ${stats.latePct}% late · ${stats.missingPct}% missing · ${stats.submitted}/${stats.expected} ${unitShort})`;
+  }
+
+  /**
+   * Generates a complete multi-page PDF for the foreman, publishes a view-only Google Drive link,
+   * and opens the SMS modal pre-filled with their phone number, summary, and clickable PDF link.
+   */
+  async openSmsReportModal(foremanName) {
+    const targetName = String(foremanName || this.selectedForeman || '').trim();
+    if (!targetName) return;
+    if (this._isPublishingReportPdf) {
+      if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+        window.showToast('⏳ Already generating report card PDF…', 'info');
+      }
+      return;
+    }
+
+    const smsBtn = typeof document !== 'undefined' ? document.getElementById('frc-book-sms-btn') : null;
+    const origSmsBtnHtml = smsBtn ? smsBtn.innerHTML : '';
+    this._isPublishingReportPdf = true;
+    if (smsBtn) {
+      smsBtn.disabled = true;
+      smsBtn.innerHTML = '<span>⏳</span> Building PDF Link…';
+    }
+
+    try {
+      const rendered = await this.generateForemanPdfBase64(targetName);
+      if (!rendered) {
+        alert(`⚠️ Could not find report card data for ${targetName}.`);
+        return;
+      }
+
+      const { foreman, model, pageCount, pageLabels, filename, pdfBase64, html } = rendered;
+      if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+        window.showToast(`⏳ Preparing all ${pageCount} pages (PDF link) for ${foreman.name}…`, 'info');
+      }
+
+      let driveUrl = '';
+      let sharingWarning = '';
+      const syncUrl = (typeof window !== 'undefined' && window.syncEngine && typeof window.syncEngine.getSyncUrl === 'function')
+        ? window.syncEngine.getSyncUrl()
+        : '';
+
+      if (syncUrl && typeof window !== 'undefined' && window.syncEngine && typeof window.syncEngine.executeNetworkRequest === 'function') {
+        try {
+          const pubRes = await window.syncEngine.executeNetworkRequest(syncUrl, 'POST', {
+            action: 'publishForemanReportPdf',
+            foremanName: foreman.name,
+            periodLabel: model.period.shortLabel,
+            filename,
+            pdfBase64,
+            htmlContent: pdfBase64 ? '' : html
+          }, 60000);
+
+          if (pubRes && pubRes.success && pubRes.driveUrl) {
+            driveUrl = pubRes.driveUrl;
+            sharingWarning = pubRes.sharingWarning || '';
+          } else {
+            console.warn('[ForemanReportCard] publishForemanReportPdf failed:', pubRes);
+          }
+        } catch (err) {
+          console.warn('[ForemanReportCard] publishForemanReportPdf error:', err);
+        }
+      }
+
+      const contact = this.getForemanContactInfo(foreman.name);
+      const pageSummary = pageLabels.slice(0, 4).join(' · ') + (pageLabels.length > 4 ? ` +${pageLabels.length - 4} more` : '');
+
+      if (typeof window !== 'undefined' && window.smsDialogEngine && typeof window.smsDialogEngine.openForemanReportCardSms === 'function') {
+        window.smsDialogEngine.openForemanReportCardSms({
+          foremanName: foreman.name,
+          periodLabel: model.period.shortLabel,
+          pageCount,
+          pageSummary,
+          gradeLetter: foreman.grade ? foreman.grade.letter : '',
+          gradeScore: foreman.grade ? foreman.grade.score : null,
+          jhaPct: foreman.ytdJha && foreman.ytdJha.expected > 0 ? foreman.ytdJha.submittedPct : null,
+          qualityPct: foreman.jhaQuality && foreman.jhaQuality.evaluatedWeeks > 0 ? foreman.jhaQuality.passRatePct : null,
+          weeklyPct: foreman.ytdWeekly && foreman.ytdWeekly.expected > 0 ? foreman.ytdWeekly.submittedPct : null,
+          driveUrl,
+          sharingWarning,
+          phone: contact.phone,
+          onSentCallback: () => {
+            this.recordReportSent(foreman.name, model.period, 'sms', { driveUrl });
+            this.renderWorkspace({ preservePage: true, reuseCache: true });
+          }
+        });
+      } else {
+        alert('⚠️ SMS dialog is not available in this window.');
+      }
+    } finally {
+      this._isPublishingReportPdf = false;
+      if (smsBtn) {
+        smsBtn.disabled = false;
+        smsBtn.innerHTML = origSmsBtnHtml;
+      }
+    }
+  }
+
+  /**
+   * Opens the Email Report Card modal allowing Cody to verify/edit recipient emails, CC,
+   * subject, and optional note, then emails the complete multi-page PDF via GmailApp.
+   */
+  openEmailReportModal(foremanName) {
+    if (typeof document === 'undefined') return;
+    const targetName = String(foremanName || this.selectedForeman || '').trim();
+    if (!targetName) return;
+
+    const model = this.cachedModel || this.buildDataModel();
+    const fm = model.foremenMap.get(targetName);
+    if (!fm) return;
+
+    const existing = document.getElementById('frc-email-report-modal');
+    if (existing) existing.remove();
+
+    const pages = this.buildPagesForForeman(fm, { includeAllStatuses: true });
+    const pageLabels = pages.map((p, idx) => `P${idx + 1}: ${p.shortLabel}`);
+    const contact = this.getForemanContactInfo(fm.name);
+    const defaultSubject = `Mountain Power — ${model.period.shortLabel} Safety Report Card (${fm.name})`;
+    const sentInfo = this.getReportSentInfo(fm.name, model.period);
+
+    const modal = document.createElement('div');
+    modal.id = 'frc-email-report-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.78);z-index:10065;display:flex;align-items:center;justify-content:center;padding:16px;';
+
+    const closeModal = () => {
+      document.removeEventListener('keydown', onEsc);
+      modal.remove();
+    };
+    const onEsc = (e) => { if (e.key === 'Escape') closeModal(); };
+    document.addEventListener('keydown', onEsc);
+    modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+
+    const g = fm.grade;
+    const emailPillsHtml = contact.allEmails.length > 0 ? `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+        <span style="font-size:10.5px;color:#94a3b8;font-weight:600;">On file:</span>
+        ${contact.allEmails.map(item => `
+          <button type="button" class="btn btn-secondary" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(96,165,250,0.4);" onclick="document.getElementById('frc-email-to').value='${this.escapeJs(item.email)}'">
+            ${this.escapeHtml(item.label)}: ${this.escapeHtml(item.email)}
+          </button>
+        `).join('')}
+        ${contact.allEmails.length > 1 ? `
+          <button type="button" class="btn btn-secondary" style="padding:1px 7px;font-size:10.5px;color:#6ee7b7;border-color:rgba(52,211,153,0.4);" onclick="document.getElementById('frc-email-to').value='${this.escapeJs(contact.allEmails.map(e => e.email).join(', '))}'">
+            + All (${contact.allEmails.length})
+          </button>
+        ` : ''}
+      </div>
+    ` : `
+      <div style="font-size:11px;color:#fbbf24;margin-top:5px;">
+        ⚠️ No email address on file for ${this.escapeHtml(fm.name)} — enter an email address above to send.
+      </div>
+    `;
+
+    modal.innerHTML = `
+      <div style="background:var(--bg-card,#1e293b);border:1px solid var(--border-color,#334155);border-radius:10px;width:100%;max-width:560px;box-shadow:0 18px 46px rgba(0,0,0,0.68);overflow:hidden;color:#f8fafc;">
+        <div style="padding:14px 18px;background:linear-gradient(135deg, #1e3a8a 0%, #312e81 100%);border-bottom:1px solid rgba(255,255,255,0.12);display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <h3 style="margin:0;font-size:15.5px;font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>📧</span>
+              <span>Email Report Card — ${this.escapeHtml(fm.name)}</span>
+              ${g && g.score !== null ? `<span style="font-size:11.5px;padding:1px 7px;border-radius:5px;background:${g.darkBg};color:${g.darkText};border:1px solid ${g.darkBorder};">Grade ${this.escapeHtml(g.letter)} (${g.score})</span>` : ''}
+            </h3>
+            <div style="font-size:11.5px;color:#c7d2fe;margin-top:3px;">
+              ${this.escapeHtml(model.period.shortLabel)} (${this.escapeHtml(model.period.displayRangeStr)}) · Attaches complete <strong>${pages.length}-page PDF</strong>${sentInfo && sentInfo.emailDate ? ` · Last emailed ${this.escapeHtml(sentInfo.emailDate)}` : ''}
+            </div>
+          </div>
+          <button type="button" onclick="document.getElementById('frc-email-report-modal').remove()" style="background:none;border:none;color:#cbd5e1;font-size:18px;cursor:pointer;">✕</button>
+        </div>
+
+        <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+          <!-- Included Pages Manifest -->
+          <div style="background:rgba(15,23,42,0.6);border:1px solid rgba(148,163,184,0.25);border-radius:7px;padding:9px 12px;">
+            <div style="font-size:11px;font-weight:800;color:#93c5fd;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px;">
+              📎 Full PDF Attachment — All ${pages.length} Page${pages.length === 1 ? '' : 's'} Included
+            </div>
+            <div style="font-size:11.5px;color:#cbd5e1;line-height:1.45;">
+              ${pageLabels.map(lbl => `<span style="display:inline-block;background:rgba(30,41,59,0.9);border:1px solid rgba(148,163,184,0.22);border-radius:4px;padding:1px 6px;margin:2px 4px 2px 0;font-size:10.5px;font-weight:600;">${this.escapeHtml(lbl)}</span>`).join('')}
+            </div>
+          </div>
+
+          <div>
+            <label style="display:block;font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">To (Recipient Email — separate multiple with commas)</label>
+            <input type="text" id="frc-email-to" value="${this.escapeHtml(contact.primaryEmail)}" placeholder="foreman@mountainpower.com" style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:13px;">
+            ${emailPillsHtml}
+          </div>
+
+          <div>
+            <label style="display:block;font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">CC (Optional — e.g., Area Superintendent)</label>
+            <input type="text" id="frc-email-cc" value="" placeholder="optional@mountainpower.com" style="width:100%;padding:7px 10px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12.5px;">
+          </div>
+
+          <div>
+            <label style="display:block;font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">Subject</label>
+            <input type="text" id="frc-email-subject" value="${this.escapeHtml(defaultSubject)}" style="width:100%;padding:7px 10px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12.5px;">
+          </div>
+
+          <div>
+            <label style="display:block;font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">Personal Note (Optional — highlighted at top of email)</label>
+            <textarea id="frc-email-note" rows="3" placeholder="e.g., Great job keeping JHAs on time this quarter — please make sure we include job site photos every day going forward." style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12.5px;line-height:1.4;resize:vertical;"></textarea>
+          </div>
+        </div>
+
+        <div style="padding:12px 18px;background:rgba(15,23,42,0.65);border-top:1px solid var(--border-color,#334155);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span id="frc-email-status-text" style="font-size:11.5px;color:#94a3b8;">Sends via Gmail with full PDF attached</span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('frc-email-report-modal').remove()">Cancel</button>
+            <button type="button" id="frc-email-send-btn" class="btn btn-primary" style="font-weight:700;background:linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);border:none;" onclick="window.foremanReportCardEngine.sendEmailReportModal('${this.escapeJs(fm.name)}')">
+              📧 Send Email (${pages.length}p PDF)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+    const toInput = document.getElementById('frc-email-to');
+    if (toInput && !toInput.value) toInput.focus();
+  }
+
+  async sendEmailReportModal(foremanName) {
+    const toVal = String(document.getElementById('frc-email-to')?.value || '').trim();
+    const ccVal = String(document.getElementById('frc-email-cc')?.value || '').trim();
+    const subjectVal = String(document.getElementById('frc-email-subject')?.value || '').trim();
+    const noteVal = String(document.getElementById('frc-email-note')?.value || '').trim();
+
+    if (!toVal || !toVal.includes('@')) {
+      alert('⚠️ Please enter a valid recipient email address.');
+      return;
+    }
+
+    const syncUrl = (typeof window !== 'undefined' && window.syncEngine && typeof window.syncEngine.getSyncUrl === 'function')
+      ? window.syncEngine.getSyncUrl()
+      : '';
+    if (!syncUrl) {
+      alert('⚠️ Sync URL is not configured in Settings. Configure it to send emails via Gmail.');
+      return;
+    }
+
+    const sendBtn = document.getElementById('frc-email-send-btn');
+    const statusEl = document.getElementById('frc-email-status-text');
+    const origBtnHtml = sendBtn ? sendBtn.innerHTML : '';
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.innerHTML = '⏳ Rendering PDF…';
+    }
+    if (statusEl) statusEl.textContent = 'Generating multi-page PDF…';
+
+    try {
+      const rendered = await this.generateForemanPdfBase64(foremanName);
+      if (!rendered) throw new Error('Report card data could not be built.');
+
+      const { foreman, model, pageCount, pageLabels, filename, pdfBase64, html } = rendered;
+      if (sendBtn) sendBtn.innerHTML = '📧 Sending via Gmail…';
+      if (statusEl) statusEl.textContent = `Sending ${pageCount}-page PDF to ${toVal}…`;
+
+      const qualitySummary = (foreman.jhaQuality && foreman.jhaQuality.evaluatedWeeks > 0)
+        ? `${foreman.jhaQuality.passRatePct}% clean (${foreman.jhaQuality.passedWeeks}/${foreman.jhaQuality.evaluatedWeeks} weeks · ${foreman.jhaQuality.failedWeeks} fail${foreman.jhaQuality.failedWeeks === 1 ? '' : 's'})`
+        : '';
+
+      const res = await window.syncEngine.executeNetworkRequest(syncUrl, 'POST', {
+        action: 'sendForemanReportCardEmail',
+        to: toVal,
+        cc: ccVal,
+        subject: subjectVal || `Mountain Power — ${model.period.shortLabel} Safety Report Card (${foreman.name})`,
+        foremanName: foreman.name,
+        firstName: foreman.name.split(' ')[0] || foreman.name,
+        periodLabel: model.period.shortLabel,
+        periodRange: model.period.displayRangeStr,
+        filename,
+        pageCount,
+        pageLabels,
+        gradeLetter: foreman.grade ? foreman.grade.letter : '',
+        gradeScore: foreman.grade ? foreman.grade.score : null,
+        gradeColor: foreman.grade ? foreman.grade.color : '#1d4ed8',
+        jhaSummary: this._formatMetricSummaryForMessage(foreman.ytdJha, 'days'),
+        qualitySummary,
+        weeklySummary: this._formatMetricSummaryForMessage(foreman.ytdWeekly, 'weeks'),
+        monthlySummary: this._formatMetricSummaryForMessage(foreman.ytdMonthly, 'months'),
+        customNote: noteVal,
+        pdfBase64,
+        htmlContent: pdfBase64 ? '' : html
+      }, 60000);
+
+      if (res && (res.success || res.status === 'ok')) {
+        this.recordReportSent(foreman.name, model.period, 'email', { to: toVal });
+        const modal = document.getElementById('frc-email-report-modal');
+        if (modal) modal.remove();
+        this.renderWorkspace({ preservePage: true, reuseCache: true });
+        if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+          window.showToast(`📧 Emailed ${pageCount}-page ${model.period.shortLabel} Report Card PDF to ${foreman.name} (${toVal})`, 'success');
+        }
+      } else {
+        throw new Error((res && res.error) || 'Failed to send email via Apps Script.');
+      }
+    } catch (err) {
+      console.error('[ForemanReportCard] sendEmailReportModal error:', err);
+      if (statusEl) {
+        statusEl.style.color = '#fca5a5';
+        statusEl.textContent = `Error: ${err.message}`;
+      }
+      alert(`❌ Failed to email report card:\n\n${err.message}`);
+    } finally {
+      if (sendBtn && sendBtn.isConnected) {
+        sendBtn.disabled = false;
+        sendBtn.innerHTML = origBtnHtml;
+      }
+    }
   }
 }
 
