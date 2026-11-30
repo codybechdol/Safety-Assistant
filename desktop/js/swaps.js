@@ -3431,6 +3431,15 @@ class SwapGenerationEngine {
     if (window.tripPlanner && typeof window.tripPlanner.renderPickedSwapsList === 'function') {
       window.tripPlanner.renderPickedSwapsList();
     }
+    if (window.ppeTrackingEngine) {
+      window.ppeTrackingEngine.compileAuditData();
+      window.ppeTrackingEngine.updateToolbarBadge();
+      const ppeModal = document.getElementById('rubber-ppe-tracking-modal');
+      const ppeBody = document.getElementById('rubber-ppe-modal-body');
+      if (ppeModal && ppeModal.classList.contains('active') && ppeBody) {
+        window.ppeTrackingEngine.renderModalContent(ppeBody);
+      }
+    }
   }
 
   /**
@@ -3710,16 +3719,22 @@ class SwapGenerationEngine {
         this.syncRowToRawGrid(swapTable, row);
         await this.queueRowMutations(swapSheetKey, row, ['Date Changed', 'Status', 'Days Left']);
       }
+      if (typeof this.db.saveManualPick === 'function' && pickNum) {
+        this.db.saveManualPick(swapSheetKey, empName, oldItemNum, pickNum, 'Delivered ✅', false, dateFormatted);
+      }
 
       // Auto-update Trip Planner scheduledSwaps if present (mark as completed instead of deleting)
       if (typeof window !== 'undefined' && window.tripPlanner && window.tripPlanner.scheduledSwaps) {
         const targetEmp = (empName || '').trim().toLowerCase();
         const targetOld = (oldItemNum || '').trim().toLowerCase();
         const targetPick = (pickNum || '').trim().toLowerCase();
+        const sheetPrefix = `${String(swapSheetKey || '').toLowerCase()}|`;
         let changed = false;
         Object.keys(window.tripPlanner.scheduledSwaps).forEach(k => {
           const kLower = k.toLowerCase();
-          if (kLower.includes(targetEmp) && (!targetOld || kLower.includes(targetOld) || !targetPick || kLower.includes(targetPick))) {
+          const sheetMatches = !sheetPrefix || kLower.startsWith(sheetPrefix) || !kLower.includes('_swaps|');
+          const itemMatches = targetOld ? kLower.includes(targetOld) : (targetPick ? kLower.includes(targetPick) : true);
+          if (sheetMatches && kLower.includes(targetEmp) && itemMatches) {
             if (typeof window.tripPlanner.scheduledSwaps[k] === 'object') {
               window.tripPlanner.scheduledSwaps[k].completed = true;
               window.tripPlanner.scheduledSwaps[k].completedDate = dateFormatted;
@@ -3747,11 +3762,12 @@ class SwapGenerationEngine {
 
       // 1. Revert Replacement Item -> Cody's Truck / Ready For Delivery
       if (newRow) {
+        const revertIso = this.formatDateIso(new Date());
         newRow['Location'] = "Cody's Truck";
         newRow['Status'] = 'Ready For Delivery';
         newRow['Assigned To'] = 'Packed For Delivery';
         newRow['Date Assigned'] = this.formatDate(new Date());
-        newRow['Picked For'] = empName; // Restore Picked For!
+        newRow['Picked For'] = `${empName} Picked On ${revertIso}`; // Restore Picked For!
         newRow['Change Out Date'] = 'N/A';
 
         this.syncRowToRawGrid(invTable, newRow);
@@ -3794,16 +3810,22 @@ class SwapGenerationEngine {
         this.syncRowToRawGrid(swapTable, row);
         await this.queueRowMutations(swapSheetKey, row, ['Date Changed', 'Status', 'Days Left']);
       }
+      if (typeof this.db.saveManualPick === 'function' && pickNum) {
+        this.db.saveManualPick(swapSheetKey, empName, oldItemNum, pickNum, 'Ready For Delivery 🚚', true, '');
+      }
 
       // Revert Trip Planner scheduledSwaps if present back to pending
       if (typeof window !== 'undefined' && window.tripPlanner && window.tripPlanner.scheduledSwaps) {
         const targetEmp = (empName || '').trim().toLowerCase();
         const targetOld = (oldItemNum || '').trim().toLowerCase();
         const targetPick = (pickNum || '').trim().toLowerCase();
+        const sheetPrefix = `${String(swapSheetKey || '').toLowerCase()}|`;
         let changed = false;
         Object.keys(window.tripPlanner.scheduledSwaps).forEach(k => {
           const kLower = k.toLowerCase();
-          if (kLower.includes(targetEmp) && (!targetOld || kLower.includes(targetOld) || !targetPick || kLower.includes(targetPick))) {
+          const sheetMatches = !sheetPrefix || kLower.startsWith(sheetPrefix) || !kLower.includes('_swaps|');
+          const itemMatches = targetOld ? kLower.includes(targetOld) : (targetPick ? kLower.includes(targetPick) : true);
+          if (sheetMatches && kLower.includes(targetEmp) && itemMatches) {
             if (typeof window.tripPlanner.scheduledSwaps[k] === 'object') {
               window.tripPlanner.scheduledSwaps[k].completed = false;
               window.tripPlanner.scheduledSwaps[k].completedDate = '';
@@ -3821,6 +3843,18 @@ class SwapGenerationEngine {
     }
 
     if (window.sheetNavigator) window.sheetNavigator.renderActiveView();
+    if (window.tripPlanner && typeof window.tripPlanner.renderPickedSwapsList === 'function') {
+      window.tripPlanner.renderPickedSwapsList();
+    }
+    if (window.ppeTrackingEngine) {
+      window.ppeTrackingEngine.compileAuditData();
+      window.ppeTrackingEngine.updateToolbarBadge();
+      const ppeModal = document.getElementById('rubber-ppe-tracking-modal');
+      const ppeBody = document.getElementById('rubber-ppe-modal-body');
+      if (ppeModal && ppeModal.classList.contains('active') && ppeBody) {
+        window.ppeTrackingEngine.renderModalContent(ppeBody);
+      }
+    }
     if (window.timeBreakdownEngine) {
       const tbModal = document.getElementById('time-breakdown-modal');
       if (tbModal && tbModal.style.display !== 'none') {

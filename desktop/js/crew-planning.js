@@ -456,12 +456,17 @@ class CrewPlanningEngine {
     const passedDatesByNorm = new Map();
     if (!plan) return { changed: false, purgedNames };
 
+    // On unpublished drafts, only purge employees who are ALREADY departed/previous on the live
+    // database (or in previous_employees). Do NOT purge purely from an uncommitted draft departureDate,
+    // otherwise healMissingBaselineEmployees() on the next render resurrects them back to their old crew!
+    const useDraftDates = plan.status === 'published';
+
     const sideKeys = ['planning', 'vacation', 'quit', 'weeds', 'lightDuty', 'pendingHires'];
     if (plan.sidePane) {
       sideKeys.forEach(cat => {
         (plan.sidePane[cat] || []).forEach(item => {
           if (!item || !item.name) return;
-          const dateCandidate = item.departureDate || (cat === 'quit' ? item.dateRange : null);
+          const dateCandidate = useDraftDates ? (item.departureDate || (cat === 'quit' ? item.dateRange : null)) : null;
           if (this.isEmployeeDepartedOrPrevious(item.name, dateCandidate)) {
             const norm = String(item.name).trim().toLowerCase();
             purgedNames.add(norm);
@@ -476,7 +481,8 @@ class CrewPlanningEngine {
     (plan.crews || []).forEach(crew => {
       (crew.members || []).forEach(m => {
         if (!m || !m.name) return;
-        if (this.isEmployeeDepartedOrPrevious(m.name, m.departureDate)) {
+        const dateCandidate = useDraftDates ? m.departureDate : null;
+        if (this.isEmployeeDepartedOrPrevious(m.name, dateCandidate)) {
           const norm = String(m.name).trim().toLowerCase();
           purgedNames.add(norm);
           if (m.departureDate && !passedDatesByNorm.has(norm)) {
@@ -538,7 +544,7 @@ class CrewPlanningEngine {
         const fNorm = String(crew.foreman).trim().toLowerCase();
         const stillInCrew = Array.isArray(crew.members) && crew.members.some(m => String(m?.name || '').trim().toLowerCase() === fNorm);
         if (purgedNames.has(fNorm) && !stillInCrew) {
-          crew.foreman = '';
+          crew.foreman = this.pickBestForeman(crew.members);
           changed = true;
         }
       }
@@ -4081,28 +4087,45 @@ class CrewPlanningEngine {
 
     const normName = String(empName || '').trim().toLowerCase();
     let targetCrewNumber = fromBaseJob || existingItem?.activeCrew || existingItem?.currentJob || '';
+    if (targetCrewNumber) {
+      targetCrewNumber = String(targetCrewNumber).replace(/\.\d+.*$/, '').trim();
+    }
     if (!targetCrewNumber) {
       const c = plan.crews.find(cr => cr.members.some(m => m.name.trim().toLowerCase() === normName));
       if (c) targetCrewNumber = c.jobNumber;
     }
-    const keepOnCrewDefault = Boolean(targetCrewNumber && (!existingItem || existingItem.isScheduledDeparture !== false));
 
-    // Default Last Day calculation
-    const computeDefaultDate = () => {
-      if (existingItem && existingItem.departureDate) {
-        return existingItem.departureDate;
-      }
-      const sunday = this.parseDate(this.selectedWeek) || this.getSundayOfDate(new Date());
-      const friday = new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + 5, 12, 0, 0);
-      return this.formatDate(friday);
-    };
-
-    const defaultDate = computeDefaultDate();
     const now = new Date();
+    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     const todayFormatted = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${now.getFullYear()}`;
     const todayIso = this.formatIso(now);
 
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0);
+    const yesterdayFormatted = this.formatDate(yesterday);
+    const yesterdayIso = this.formatIso(yesterday);
+
+    const sunday = this.parseDate(this.selectedWeek) || this.getSundayOfDate(now);
+    const friday = new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + 5, 12, 0, 0);
+    const plannedFridayFormatted = this.formatDate(friday);
+
+    const isFutureDateStr = (dStr) => {
+      const dt = this.parseFlexibleDate(dStr);
+      return Boolean(dt && dt.getTime() > todayEnd.getTime());
+    };
+
+    // Default Last Day: preserve existing item date when editing; otherwise default to Today
+    // so assigning a Previous Employee immediately removes them from their crew and archives them.
+    const defaultDate = (existingItem && existingItem.departureDate) ? existingItem.departureDate : todayFormatted;
+    const initialIsFuture = isFutureDateStr(defaultDate);
+    const keepOnCrewDefault = Boolean(
+      targetCrewNumber &&
+      initialIsFuture &&
+      (!existingItem || existingItem.isScheduledDeparture !== false)
+    );
+
     const toIsoDate = (dStr) => {
+      const dt = this.parseFlexibleDate(dStr);
+      if (dt) return this.formatIso(dt);
       if (/^\d{2}\/\d{2}\/\d{4}$/.test(dStr)) {
         const p = dStr.split('/');
         return `${p[2]}-${p[0]}-${p[1]}`;
@@ -4116,7 +4139,7 @@ class CrewPlanningEngine {
     overlay.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.8) !important; display: flex; align-items: center; justify-content: center; z-index: 16500 !important; pointer-events: auto !important; padding: 20px;';
 
     overlay.innerHTML = `
-      <div class="modal-box" style="background: #1e293b; border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 10px; max-width: 500px; width: 100%; box-shadow: 0 20px 45px rgba(0,0,0,0.85); overflow: hidden; pointer-events: auto !important; position: relative; z-index: 16501 !important;">
+      <div class="modal-box" style="background: #1e293b; border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 10px; max-width: 520px; width: 100%; box-shadow: 0 20px 45px rgba(0,0,0,0.85); overflow: hidden; pointer-events: auto !important; position: relative; z-index: 16501 !important;">
         <!-- Header -->
         <div style="background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%); color: white; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(239, 68, 68, 0.4);">
           <div style="display: flex; align-items: center; gap: 8px;">
@@ -4154,7 +4177,8 @@ class CrewPlanningEngine {
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap;">
               <button type="button" id="quit-quick-today" class="btn btn-xs" style="font-size: 11px; padding: 3px 8px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #fca5a5; cursor: pointer;">📅 Today (${todayFormatted})</button>
-              <button type="button" id="quit-quick-planned" class="btn btn-xs" style="font-size: 11px; padding: 3px 8px; background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1; cursor: pointer;">📅 Planned Week Friday (${defaultDate})</button>
+              <button type="button" id="quit-quick-yesterday" class="btn btn-xs" style="font-size: 11px; padding: 3px 8px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); color: #fecaca; cursor: pointer;">📅 Yesterday (${yesterdayFormatted})</button>
+              <button type="button" id="quit-quick-planned" class="btn btn-xs" style="font-size: 11px; padding: 3px 8px; background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1; cursor: pointer;">📅 Planned Week Friday (${plannedFridayFormatted})</button>
             </div>
           </div>
 
@@ -4183,23 +4207,20 @@ class CrewPlanningEngine {
           </div>
 
           <!-- Keep on crew option -->
-          <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 8px; padding: 10px 14px;">
+          <div id="quit-keep-on-crew-box" style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 8px; padding: 10px 14px;">
             <label style="display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 12px; color: #f1f5f9;">
-              <input type="checkbox" id="quit-keep-on-crew" ${keepOnCrewDefault ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; accent-color: #3b82f6; width: 16px; height: 16px;">
+              <input type="checkbox" id="quit-keep-on-crew" ${keepOnCrewDefault ? 'checked' : ''} ${(!targetCrewNumber || !initialIsFuture) ? 'disabled' : ''} style="margin-top: 2px; cursor: pointer; accent-color: #3b82f6; width: 16px; height: 16px;">
               <div>
                 <div style="font-weight: 700; color: #93c5fd;">Keep employee active on crew (${this.escapeHtml(targetCrewNumber || 'current crew')}) until Last Day</div>
-                <div style="font-size: 11px; color: #94a3b8; line-height: 1.4; margin-top: 2px;">
-                  Employee remains on the field crew through their last day. A 🚪 notice badge appears on their crew row, and their scheduled departure is tracked in Quit / Notice. Uncheck for immediate departure.
+                <div id="quit-keep-on-crew-help" style="font-size: 11px; color: #94a3b8; line-height: 1.4; margin-top: 2px;">
+                  For future notice dates: employee remains on the field crew through their last day with a 🚪 notice badge. Uncheck (or use today/past date) for immediate removal &amp; Previous Employee archival.
                 </div>
               </div>
             </label>
           </div>
 
           <!-- Notice banner -->
-          <div style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 8px; padding: 10px 14px; font-size: 11.5px; color: #cbd5e1; line-height: 1.5;">
-            <div style="font-weight: 700; color: #60a5fa; margin-bottom: 2px;">ℹ️ Milestone & Archival Timing:</div>
-            <div>• This last day milestone will be recorded in <strong>Employee History</strong> upon publishing.</div>
-            <div>• The employee is automatically moved to <strong>Previous Employees</strong> on their recorded last day.</div>
+          <div id="quit-mode-banner" style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 8px; padding: 10px 14px; font-size: 11.5px; color: #cbd5e1; line-height: 1.5;">
           </div>
         </div>
 
@@ -4209,7 +4230,7 @@ class CrewPlanningEngine {
             Cancel
           </button>
           <button id="btn-quit-confirm" class="btn btn-primary" style="background: #dc2626; border-color: #b91c1c; font-weight: 700; font-size: 12.5px; padding: 7px 18px; cursor: pointer;">
-            🚪 Confirm Last Day & Stage
+            🚪 Confirm Departure &amp; Move to Previous Employees
           </button>
         </div>
       </div>
@@ -4221,11 +4242,88 @@ class CrewPlanningEngine {
     const datePicker = overlay.querySelector('#quit-depart-date-picker');
     const reasonSelect = overlay.querySelector('#quit-depart-reason');
     const notesInput = overlay.querySelector('#quit-depart-notes');
+    const keepCheckbox = overlay.querySelector('#quit-keep-on-crew');
+    const keepHelp = overlay.querySelector('#quit-keep-on-crew-help');
+    const modeBanner = overlay.querySelector('#quit-mode-banner');
+    const confirmBtn = overlay.querySelector('#btn-quit-confirm');
+
+    let userManuallyUncheckedForFuture = false;
+    let prevWasFuture = initialIsFuture;
+
+    const updateModeUI = () => {
+      const val = (dateInput?.value || '').trim() || defaultDate;
+      const future = isFutureDateStr(val);
+
+      if (keepCheckbox) {
+        if (!targetCrewNumber || !future) {
+          keepCheckbox.checked = false;
+          keepCheckbox.disabled = true;
+        } else {
+          keepCheckbox.disabled = false;
+          if (!prevWasFuture && !userManuallyUncheckedForFuture) {
+            keepCheckbox.checked = true;
+          }
+        }
+      }
+      prevWasFuture = future;
+
+      const isKeepChecked = Boolean(keepCheckbox && !keepCheckbox.disabled && keepCheckbox.checked);
+
+      if (keepHelp) {
+        if (!targetCrewNumber) {
+          keepHelp.textContent = 'Employee is not currently assigned to an active crew — will be archived to Previous Employees immediately.';
+        } else if (!future) {
+          keepHelp.textContent = 'Last Working Day is today or in the past — employee will be removed from their crew and moved to Previous Employees immediately.';
+        } else {
+          keepHelp.textContent = `Check to keep active on Crew ${targetCrewNumber} through ${val} (2-week / future notice). Uncheck to immediately remove from crew and move to Previous Employees.`;
+        }
+      }
+
+      if (modeBanner) {
+        if (isKeepChecked) {
+          modeBanner.style.background = 'rgba(59, 130, 246, 0.08)';
+          modeBanner.style.borderColor = 'rgba(59, 130, 246, 0.25)';
+          modeBanner.innerHTML = `
+            <div style="font-weight: 700; color: #60a5fa; margin-bottom: 2px;">ℹ️ Scheduled Future Departure (Notice):</div>
+            <div>• Keeps employee active on <strong>Crew ${this.escapeHtml(targetCrewNumber)}</strong> with a 🚪 notice badge until <strong>${this.escapeHtml(val)}</strong>.</div>
+            <div>• Logs a <strong>Scheduled Departure</strong> milestone in <strong>Employee History</strong> (visible in Profile → Training &amp; Lifecycle).</div>
+            <div>• Automatically moves employee to <strong>Previous Employees</strong> once their last day arrives.</div>
+          `;
+        } else {
+          modeBanner.style.background = 'rgba(239, 68, 68, 0.1)';
+          modeBanner.style.borderColor = 'rgba(239, 68, 68, 0.3)';
+          modeBanner.innerHTML = `
+            <div style="font-weight: 700; color: #fca5a5; margin-bottom: 2px;">🚪 Immediate Archival to Previous Employees:</div>
+            <div>• Removes employee from <strong>${this.escapeHtml(targetCrewNumber ? `Crew ${targetCrewNumber}` : 'their assigned crew')}</strong> across Crew Planning and the live roster.</div>
+            <div>• Adds employee to the <strong>Previous Employees</strong> page immediately (Status &amp; Location = Previous Employee).</div>
+            <div>• Logs the departure milestone in <strong>Employee History</strong> (immediately visible in Profile → Training &amp; Lifecycle).</div>
+          `;
+        }
+      }
+
+      if (confirmBtn && !confirmBtn.disabled) {
+        confirmBtn.innerHTML = isKeepChecked
+          ? '🚪 Confirm Scheduled Departure'
+          : '🚪 Confirm &amp; Move to Previous Employees';
+      }
+    };
+
+    updateModeUI();
+
+    keepCheckbox?.addEventListener('change', () => {
+      if (isFutureDateStr(dateInput?.value || '') && !keepCheckbox.checked) {
+        userManuallyUncheckedForFuture = true;
+      } else if (keepCheckbox.checked) {
+        userManuallyUncheckedForFuture = false;
+      }
+      updateModeUI();
+    });
 
     datePicker?.addEventListener('change', () => {
       if (datePicker.value) {
         const p = datePicker.value.split('-');
         if (p.length === 3) dateInput.value = `${p[1]}/${p[2]}/${p[0]}`;
+        updateModeUI();
       }
     });
 
@@ -4235,16 +4333,26 @@ class CrewPlanningEngine {
         const p = val.split('/');
         datePicker.value = `${p[2]}-${p[0]}-${p[1]}`;
       }
+      updateModeUI();
     });
 
     overlay.querySelector('#quit-quick-today')?.addEventListener('click', () => {
       dateInput.value = todayFormatted;
       datePicker.value = todayIso;
+      updateModeUI();
+    });
+
+    overlay.querySelector('#quit-quick-yesterday')?.addEventListener('click', () => {
+      dateInput.value = yesterdayFormatted;
+      datePicker.value = yesterdayIso;
+      updateModeUI();
     });
 
     overlay.querySelector('#quit-quick-planned')?.addEventListener('click', () => {
-      dateInput.value = defaultDate;
-      datePicker.value = toIsoDate(defaultDate);
+      dateInput.value = plannedFridayFormatted;
+      datePicker.value = toIsoDate(plannedFridayFormatted);
+      userManuallyUncheckedForFuture = false;
+      updateModeUI();
     });
 
     let onKey;
@@ -4266,7 +4374,7 @@ class CrewPlanningEngine {
     };
     window.addEventListener('keydown', onKey);
 
-    overlay.querySelector('#btn-quit-confirm')?.addEventListener('click', () => {
+    confirmBtn?.addEventListener('click', async () => {
       let dVal = (dateInput?.value || '').trim();
       if (!dVal) dVal = defaultDate;
       if (dVal.includes('-')) {
@@ -4276,59 +4384,71 @@ class CrewPlanningEngine {
 
       const reasonVal = reasonSelect?.value || 'Quit';
       const notesVal = (notesInput?.value || '').trim();
-      const keepOnCrew = Boolean(overlay.querySelector('#quit-keep-on-crew')?.checked);
+      const keepOnCrew = Boolean(keepCheckbox && !keepCheckbox.disabled && keepCheckbox.checked && isFutureDateStr(dVal));
 
-      if (existingItem) {
-        existingItem.departureDate = dVal;
-        existingItem.departureReason = reasonVal;
-        existingItem.notes = notesVal;
-        existingItem.dateRange = `Last Day: ${dVal}`;
-        existingItem.isScheduledDeparture = keepOnCrew;
+      confirmBtn.disabled = true;
+      confirmBtn.innerHTML = keepOnCrew ? '⏳ Saving Schedule...' : '⏳ Archiving Employee...';
 
-        if (keepOnCrew && targetCrewNumber) {
-          existingItem.activeCrew = targetCrewNumber;
-          const c = plan.crews.find(cr => cr.jobNumber.toLowerCase() === targetCrewNumber.toLowerCase());
-          if (c) {
-            let mem = c.members.find(m => m.name.toLowerCase() === normName);
-            if (!mem) {
-              mem = {
-                name: existingItem.name,
-                classification: existingItem.classification || 'Journeyman',
-                role: existingItem.role || 'JL',
-                isConfirmed: false,
-                slot: `${c.jobNumber}.${c.members.length + 1}`
-              };
-              c.members.push(mem);
-            }
-            mem.departureDate = dVal;
-            mem.departureReason = reasonVal;
-            mem.departureNotes = notesVal;
+      try {
+        if (existingItem) {
+          if (!keepOnCrew) {
+            closeModal();
+            await this.finalizeMoveToQuit(dragData, dVal, reasonVal, notesVal, false, false, targetCrewNumber);
+            return;
           }
-        } else if (!keepOnCrew) {
-          plan.crews.forEach(cr => {
-            const had = cr.members.some(m => m.name.toLowerCase() === normName);
-            if (had) {
-              const wasFm = this.isCrewForeman(cr, existingItem.name);
-              cr.members = cr.members.filter(m => m.name.toLowerCase() !== normName);
-              cr.members.forEach((m, idx) => m.slot = `${cr.jobNumber}.${idx + 1}`);
-              if (wasFm) {
-                cr.foreman = this.pickBestForeman(cr.members);
-              }
-            }
-          });
-          existingItem.activeCrew = '';
-          existingItem.isScheduledDeparture = false;
-        }
 
-        this.savePlan(plan);
-        this.refreshView();
-        closeModal();
-        if (typeof window.showToast === 'function') {
-          window.showToast(`Updated ${empName}'s Last Day to ${dVal}.`, 'success');
+          existingItem.departureDate = dVal;
+          existingItem.departureReason = reasonVal;
+          existingItem.notes = notesVal;
+          existingItem.dateRange = `Last Day: ${dVal}`;
+          existingItem.isScheduledDeparture = true;
+
+          if (targetCrewNumber) {
+            existingItem.activeCrew = targetCrewNumber;
+            const c = plan.crews.find(cr => cr.jobNumber.toLowerCase() === targetCrewNumber.toLowerCase());
+            if (c) {
+              let mem = c.members.find(m => m.name.toLowerCase() === normName);
+              if (!mem) {
+                mem = {
+                  name: existingItem.name,
+                  classification: existingItem.classification || 'Journeyman',
+                  role: existingItem.role || 'JL',
+                  isConfirmed: false,
+                  slot: `${c.jobNumber}.${c.members.length + 1}`
+                };
+                c.members.push(mem);
+              }
+              mem.departureDate = dVal;
+              mem.departureReason = reasonVal;
+              mem.departureNotes = notesVal;
+            }
+          }
+
+          await this.applyQuitDeparture({
+            name: empName,
+            departureDate: dVal,
+            reason: reasonVal,
+            notes: notesVal,
+            isScheduledDeparture: true,
+            activeCrew: targetCrewNumber,
+            priorJob: targetCrewNumber
+          }, todayFormatted, { forceImmediateArchive: false });
+
+          this.savePlan(plan);
+          this.refreshView();
+          closeModal();
+          if (typeof window.showToast === 'function') {
+            window.showToast(`Updated ${empName}'s scheduled Last Day to ${dVal} and logged to Employee History.`, 'success');
+          }
+        } else {
+          closeModal();
+          await this.finalizeMoveToQuit(dragData, dVal, reasonVal, notesVal, isCopy, keepOnCrew, targetCrewNumber);
         }
-      } else {
-        closeModal();
-        this.finalizeMoveToQuit(dragData, dVal, reasonVal, notesVal, isCopy, keepOnCrew, targetCrewNumber);
+      } catch (err) {
+        console.error('Error confirming employee departure:', err);
+        confirmBtn.disabled = false;
+        updateModeUI();
+        alert(`Error recording employee departure: ${err.message}`);
       }
     });
 
@@ -4338,15 +4458,29 @@ class CrewPlanningEngine {
     }, 50);
   }
 
-  finalizeMoveToQuit(dragData, departureDate, departureReason = 'Quit', notes = '', isCopy = false, keepOnCrew = true, targetCrewNumber = '') {
-    const { empName, fromBaseJob, fromSideType } = dragData;
+  async finalizeMoveToQuit(dragData, departureDate, departureReason = 'Quit', notes = '', _isCopy = false, keepOnCrew = false, targetCrewNumber = '') {
+    void _isCopy;
+    const empName = dragData.empName || dragData.name;
+    const { fromBaseJob, fromSideType } = dragData;
     const plan = this.getPlanForWeek(this.selectedWeek);
     if (!plan) return;
 
-    const normName = String(empName || '').trim().toLowerCase();
+    if (typeof window !== 'undefined' && window.currentRoleMode === 'view_only') {
+      if (typeof window.showToast === 'function') {
+        window.showToast('View Only mode — cannot record employee departure.', 'warning');
+      }
+      return;
+    }
 
-    // Check if employee is on an active crew
-    const crewNum = fromBaseJob || targetCrewNumber;
+    const normName = String(empName || '').trim().toLowerCase();
+    const now = new Date();
+    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const todayFormatted = this.formatDate(now);
+    const parsedDep = this.parseFlexibleDate(departureDate);
+    const isFutureDeparture = Boolean(parsedDep && parsedDep.getTime() > todayEnd.getTime());
+
+    // Resolve current crew membership before any removals
+    const crewNum = String(fromBaseJob || targetCrewNumber || '').replace(/\.\d+.*$/, '').trim();
     let srcCrew = null;
     let memberObj = null;
 
@@ -4367,8 +4501,9 @@ class CrewPlanningEngine {
       }
     }
 
-    if (keepOnCrew && srcCrew && memberObj) {
-      // 1. Keep employee active on their crew!
+    // CASE 1: Scheduled Future Departure (2-week notice) — keep employee active on crew until future Last Day
+    if (keepOnCrew && isFutureDeparture && srcCrew && memberObj) {
+      // 1. Keep employee active on their crew with notice badge
       memberObj.departureDate = departureDate;
       memberObj.departureReason = departureReason;
       memberObj.departureNotes = notes;
@@ -4398,96 +4533,75 @@ class CrewPlanningEngine {
       if (!plan.confirmedPositions) plan.confirmedPositions = {};
       plan.confirmedPositions[`${normName}::quit`] = true;
 
+      // 3. Immediately stamp Last Day & log Scheduled Departure in Employee History (visible in Profile → Training & Lifecycle)
+      await this.applyQuitDeparture({
+        name: memberObj.name,
+        departureDate: departureDate,
+        reason: departureReason,
+        notes: notes,
+        isScheduledDeparture: true,
+        activeCrew: srcCrew.jobNumber,
+        priorJob: memberObj.slot || srcCrew.jobNumber
+      }, todayFormatted, { forceImmediateArchive: false });
+
       this.savePlan(plan);
       this.refreshView();
 
       if (typeof window.showToast === 'function') {
-        window.showToast(`🚪 Recorded Last Day (${departureDate}) for ${empName}. Active on Crew ${srcCrew.jobNumber} until departure.`, 'info');
+        window.showToast(`🚪 Scheduled departure (${departureDate}) for ${empName}. Active on Crew ${srcCrew.jobNumber} until last day.`, 'info');
       }
       return;
     }
 
-    // Otherwise: Immediate walkout / removal from crew
-    if (fromSideType && plan.sidePane[fromSideType]) {
-      const idx = plan.sidePane[fromSideType].findIndex(m => m.name.trim().toLowerCase() === normName);
-      if (idx !== -1) {
-        if (isCopy) {
-          memberObj = { ...plan.sidePane[fromSideType][idx], isConfirmed: false, isDuplicate: true };
-        } else {
-          memberObj = plan.sidePane[fromSideType].splice(idx, 1)[0];
+    // CASE 2: Immediate Departure / Previous Employee Archival
+    // Capture prior crew/slot before removing from all planned crews
+    const priorJob = memberObj?.slot || srcCrew?.jobNumber || crewNum || '';
+
+    // 1. Remove employee from ALL crews in the current plan (including any 2nd job duplicates)
+    (plan.crews || []).forEach(c => {
+      if (!Array.isArray(c.members)) return;
+      const before = c.members.length;
+      const wasFm = this.isCrewForeman(c, empName);
+      c.members = c.members.filter(m => String(m?.name || '').trim().toLowerCase() !== normName);
+      if (c.members.length !== before) {
+        c.members.forEach((m, i) => {
+          m.slot = `${c.jobNumber}.${i + 1}`;
+        });
+        if (wasFm) {
+          c.foreman = this.pickBestForeman(c.members);
         }
       }
-    } else if (fromBaseJob) {
-      const sCrew = plan.crews.find(c => c.jobNumber.toLowerCase() === fromBaseJob.toLowerCase());
-      if (sCrew) {
-        const idx = sCrew.members.findIndex(m => m.name.trim().toLowerCase() === normName);
-        if (idx !== -1) {
-          if (isCopy) {
-            memberObj = { ...sCrew.members[idx], isConfirmed: false, isDuplicate: true };
-          } else {
-            memberObj = sCrew.members.splice(idx, 1)[0];
-            sCrew.members.forEach((m, i) => {
-              m.slot = `${sCrew.jobNumber}.${i + 1}`;
-            });
-            if (this.isCrewForeman(sCrew, memberObj.name)) {
-              sCrew.foreman = this.pickBestForeman(sCrew.members);
-            }
-          }
+    });
+
+    // 2. Remove employee from ALL side pane categories and clear confirmations in current plan
+    const allSideKeys = ['planning', 'vacation', 'quit', 'weeds', 'lightDuty', 'pendingHires'];
+    if (plan.sidePane) {
+      allSideKeys.forEach(cat => {
+        if (Array.isArray(plan.sidePane[cat])) {
+          plan.sidePane[cat] = plan.sidePane[cat].filter(item => String(item?.name || '').trim().toLowerCase() !== normName);
         }
-      }
+      });
     }
+    this.clearMemberConfirmations(plan, empName, [fromBaseJob, fromSideType, srcCrew?.jobNumber, ...allSideKeys].filter(Boolean));
 
-    if (!memberObj) {
-      for (const c of plan.crews) {
-        const found = c.members.find(m => m.name.trim().toLowerCase() === normName);
-        if (found) {
-          memberObj = { ...found, isConfirmed: false, isDuplicate: true };
-          break;
-        }
-      }
-    }
-    if (!memberObj && plan.sidePane) {
-      for (const cat of ['planning', 'vacation', 'weeds', 'lightDuty', 'pendingHires']) {
-        const found = (plan.sidePane[cat] || []).find(m => m.name.trim().toLowerCase() === normName);
-        if (found) {
-          memberObj = { ...found, isConfirmed: false, isDuplicate: true };
-          break;
-        }
-      }
-    }
+    // 3. Immediately commit departure to live Employees, Employee History, Expiring Certs & Job Tracking
+    await this.applyQuitDeparture({
+      name: memberObj?.name || empName,
+      departureDate: departureDate,
+      reason: departureReason,
+      notes: notes,
+      isScheduledDeparture: false,
+      activeCrew: '',
+      priorJob: priorJob
+    }, todayFormatted, { forceImmediateArchive: true });
 
-    if (!memberObj) {
-      memberObj = { name: empName, isConfirmed: false, isDuplicate: isCopy };
-    }
-
-    memberObj.currentJob = fromBaseJob || memberObj.currentJob || '';
-    memberObj.priorBaseJob = fromBaseJob || memberObj.priorBaseJob || memberObj.currentJob || memberObj.originalBaseJob || '';
-    memberObj.isConfirmed = false;
-    if (isCopy) memberObj.isDuplicate = true;
-    this.clearMemberConfirmations(
-      plan,
-      memberObj.name,
-      isCopy ? ['quit'] : [fromBaseJob, fromSideType, 'quit']
-    );
-    memberObj.departureDate = departureDate;
-    memberObj.departureReason = departureReason;
-    memberObj.notes = notes;
-    memberObj.dateRange = `Last Day: ${departureDate}`;
-    memberObj.isScheduledDeparture = false;
-
-    if (!plan.sidePane.quit) plan.sidePane.quit = [];
-    const existingQuitIdx = plan.sidePane.quit.findIndex(q => q.name.trim().toLowerCase() === normName);
-    if (existingQuitIdx !== -1) {
-      plan.sidePane.quit[existingQuitIdx] = memberObj;
-    } else {
-      plan.sidePane.quit.push(memberObj);
-    }
-
+    // 4. Save updated plan and purge newly-departed employee across all unpublished planning draft weeks
     this.savePlan(plan);
+    this.purgeDepartedAcrossAllDraftPlans();
     this.refreshView();
 
     if (typeof window.showToast === 'function') {
-      window.showToast(`🚪 Staged ${empName} under Quit/Notice (Last Day: ${departureDate}).`, 'info');
+      window.showToast(`🚪 ${empName} moved to Previous Employees (Last Day: ${departureDate}, ${departureReason}) and logged to Employee History.`, 'success');
     }
   }
 
@@ -5269,6 +5383,47 @@ class CrewPlanningEngine {
           }
         });
       });
+
+      // If cancelling a scheduled departure on an active live employee, clear Last Day fields on live Employees too
+      if (this.db && (typeof window === 'undefined' || window.currentRoleMode !== 'view_only')) {
+        const empTable = this.db.getTable('employees');
+        const liveRow = (empTable?.rows || []).find(e => String(e['Employee Name'] || e['Name'] || '').trim().toLowerCase() === norm);
+        if (liveRow) {
+          const locLow = String(liveRow['Location'] || '').trim().toLowerCase();
+          const statLow = String(liveRow['Status'] || '').trim().toLowerCase();
+          const isAlreadyPrev = locLow.includes('previous') || statLow.includes('previous') || statLow.includes('terminated');
+          if (!isAlreadyPrev && (liveRow['Last Day'] || liveRow['Last Day Reason'] || String(liveRow['Notes'] || '').includes('Scheduled Last Day'))) {
+            const cleanedNotes = String(liveRow['Notes'] || '')
+              .replace(/\s*\|\s*Scheduled Last Day:[^|]*/gi, '')
+              .replace(/^Scheduled Last Day:[^|]*(\s*\|\s*)?/gi, '')
+              .trim();
+            const updatedFields = {
+              'Last Day': '',
+              'Last Day Reason': ''
+            };
+            liveRow['Last Day'] = '';
+            liveRow['Last Day Reason'] = '';
+            if (cleanedNotes !== String(liveRow['Notes'] || '').trim()) {
+              liveRow['Notes'] = cleanedNotes;
+              updatedFields['Notes'] = cleanedNotes;
+            }
+            const actualRowIdx = liveRow._rowIdx || (empTable.rows.indexOf(liveRow) + 2);
+            if (typeof this.db.syncRowToRawGrid === 'function') {
+              this.db.syncRowToRawGrid(empTable, liveRow);
+            }
+            this.db.addMutation({
+              action: 'UPDATE_ROW',
+              sheetName: empTable.name || 'Employees',
+              tableKey: 'employees',
+              employeeName: liveRow['Employee Name'] || liveRow['Name'] || name,
+              itemIdentifier: liveRow['Employee Name'] || liveRow['Name'] || name,
+              row: actualRowIdx,
+              updatedFields
+            });
+            this.invalidateEmpLookupCache();
+          }
+        }
+      }
     }
 
     if (sideType === 'vacation') {
@@ -6409,10 +6564,20 @@ class CrewPlanningEngine {
     });
 
     // Side pane: Quits & Scheduled Departures
+    const todayEndForDeltas = new Date();
+    todayEndForDeltas.setHours(23, 59, 59, 999);
     plan.sidePane.quit.forEach(q => {
       const live = liveEmps.find(e => String(e['Employee Name'] || e['Name'] || '').trim().toLowerCase() === q.name.toLowerCase());
+      const liveLocLow = live ? String(live['Location'] || '').trim().toLowerCase() : '';
+      const liveStatLow = live ? String(live['Status'] || '').trim().toLowerCase() : '';
+      const liveIsAlreadyPrev = Boolean(liveLocLow.includes('previous') || liveStatLow.includes('previous'));
       const liveLastDay = live ? String(live['Last Day'] || '').trim() : '';
-      const alreadyRecorded = Boolean(liveLastDay && q.departureDate && liveLastDay === q.departureDate);
+      const qDepObj = this.parseFlexibleDate(q.departureDate);
+      const needsArchiveNow = !q.isScheduledDeparture || (qDepObj && qDepObj.getTime() <= todayEndForDeltas.getTime());
+      const alreadyRecorded = Boolean(
+        liveIsAlreadyPrev ||
+        (!needsArchiveNow && liveLastDay && q.departureDate && liveLastDay === q.departureDate)
+      );
 
       quits.push({
         name: q.name,
@@ -6421,6 +6586,7 @@ class CrewPlanningEngine {
         notes: q.notes || '',
         isScheduledDeparture: Boolean(q.isScheduledDeparture),
         activeCrew: q.activeCrew || '',
+        priorJob: q.activeCrew || q.priorBaseJob || q.currentJob || '',
         alreadyRecordedOnLive: alreadyRecorded,
         targetRow: live
       });
@@ -7079,9 +7245,14 @@ class CrewPlanningEngine {
       // 3.5 Process Quits & Scheduled Departures
       for (const q of deltas.quits) {
         if (!q.alreadyRecordedOnLive) {
-          await this.applyQuitDeparture(q, todayFormatted);
+          await this.applyQuitDeparture(q, todayFormatted, {
+            forceImmediateArchive: q.isScheduledDeparture === false
+          });
         }
       }
+      // Remove any newly-archived departed employees from plan crews & sidePane before Step 4 (Job Tracking) & Step 7 (Archive)
+      this.invalidateEmpLookupCache();
+      this.purgeDepartedAndPreviousEmployees(plan);
 
       // 3.6 Process Light Duty
       for (const ld of (deltas.lightDuty || [])) {
@@ -7465,71 +7636,121 @@ class CrewPlanningEngine {
   }
 
   /**
-   * Applies an employee's quit/departure milestone to Employee History and Employees table.
+   * Applies an employee's quit/departure milestone to Employee History, Employees, Expiring Certs, and Job Tracking.
    */
-  async applyQuitDeparture(q, todayFormatted) {
+  async applyQuitDeparture(q, todayFormatted, options = {}) {
     if (!this.db) return;
     if (typeof window !== 'undefined' && window.currentRoleMode === 'view_only') return;
     const empTable = this.db.getTable('employees');
-    const histTable = this.db.getTable('employee_history');
     if (!empTable) return;
+
+    let histTable = this.db.getTable('employee_history');
+    if (!histTable && this.db.snapshot) {
+      if (!this.db.snapshot.tables) this.db.snapshot.tables = {};
+      const defaultHeaders = [
+        'Date', 'Employee Name', 'Event Type', 'Location', 'Job Number',
+        'Hire Date', 'Last Day', 'Last Day Reason', 'Rehire Date', 'Notes',
+        'Phone Number', 'Email Address', 'Glove Size', 'Sleeve Size'
+      ];
+      histTable = {
+        name: 'Employee History',
+        headers: defaultHeaders,
+        rows: [],
+        rawGrid: [defaultHeaders.slice()],
+        rowCount: 0,
+        maxRows: 1
+      };
+      this.db.snapshot.tables['employee_history'] = histTable;
+    }
 
     const empName = q.name;
     const empNameLower = String(empName || '').trim().toLowerCase();
     const targetEmpRow = (empTable.rows || []).find(e => String(e['Employee Name'] || e['Name'] || '').trim().toLowerCase() === empNameLower);
     const actualRowIdx = targetEmpRow ? (targetEmpRow._rowIdx || (empTable.rows.indexOf(targetEmpRow) + 2)) : 0;
-    const priorLoc = (targetEmpRow && targetEmpRow['Location'] && !targetEmpRow['Location'].toLowerCase().includes('previous')) 
-      ? targetEmpRow['Location'] : 'Helena';
-    const priorJob = (targetEmpRow && targetEmpRow['Job Number']) || 'N/A';
-    const hireDate = (targetEmpRow && targetEmpRow['Hire Date']) || '';
+
+    const jobCol = (empTable.headers && empTable.headers.includes('Job #') && !empTable.headers.includes('Job Number'))
+      ? 'Job #'
+      : 'Job Number';
+    const secCol = (empTable.headers && empTable.headers.includes('Secondary Job #') && !empTable.headers.includes('Secondary Job Number'))
+      ? 'Secondary Job #'
+      : 'Secondary Job Number';
+
+    const rawLoc = targetEmpRow ? String(targetEmpRow['Location'] || '').trim() : '';
+    const cleanedLoc = rawLoc.replace(/\s*\([^)]*\)/g, '').trim();
+    const priorLoc = (cleanedLoc && !cleanedLoc.toLowerCase().includes('previous')) ? cleanedLoc : 'Helena';
+    const priorJob = String(q.priorJob || (targetEmpRow && (targetEmpRow[jobCol] || targetEmpRow['Job Number'] || targetEmpRow['Job #'])) || 'N/A').trim() || 'N/A';
+    const priorBaseJob = priorJob !== 'N/A' ? priorJob.replace(/\.\d+.*$/, '').trim() : '';
+    const hireDate = (targetEmpRow && (targetEmpRow['Hire Date'] || targetEmpRow['Hire'])) || '';
     const depDate = q.departureDate || todayFormatted;
     const depReason = q.reason || 'Quit';
 
     // Parse date (both MM/DD/YYYY and YYYY-MM-DD) to check if already arrived or future
     const now = new Date();
     const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    let isAlreadyDeparted = true;
     const dObj = this.parseFlexibleDate(depDate);
-    if (dObj && dObj.getTime() > todayEnd.getTime()) {
-      isAlreadyDeparted = false;
-    }
+    const isDateArrivedOrPassed = !dObj || dObj.getTime() <= todayEnd.getTime();
+    const shouldArchiveNow = Boolean(
+      options.forceImmediateArchive ||
+      q.isScheduledDeparture === false ||
+      isDateArrivedOrPassed
+    );
 
-    // 1. Employee History record
-    const eventType = (depReason === 'Quit' || depReason === 'Resigned') ? 'Quit' : 'Terminated';
-    const histNotes = `Departed (${depReason}) · Prior Location: ${priorLoc}, Prior Crew: ${priorJob}.${q.notes ? ' ' + q.notes : ''}`.trim();
+    // 1. Employee History record (deduplicated so repeated publishes never create duplicate milestones)
+    const finalEventType = (depReason === 'Quit' || depReason === 'Resigned')
+      ? 'Quit'
+      : (depReason === 'Layoff' ? 'Layoff' : 'Terminated');
+    const eventTypeToLog = shouldArchiveNow ? finalEventType : 'Scheduled Departure';
+    const histNotes = shouldArchiveNow
+      ? `Departed (${depReason}) · Prior Location: ${priorLoc}, Prior Crew: ${priorJob}.${q.notes ? ' ' + q.notes : ''}`.trim()
+      : `Scheduled Departure: Last Day ${depDate} (${depReason}). Active on crew ${priorJob} until last day.${q.notes ? ' ' + q.notes : ''}`.trim();
+
     const histRow = {
       'Date': depDate,
       'Employee Name': empName,
       'Name': empName,
-      'Event Type': isAlreadyDeparted ? eventType : 'Scheduled Departure',
-      'Location': isAlreadyDeparted ? 'Previous Employee' : priorLoc,
-      'Job Number': isAlreadyDeparted ? '' : priorJob,
+      'Event Type': eventTypeToLog,
+      'Location': shouldArchiveNow ? 'Previous Employee' : priorLoc,
+      'Job Number': shouldArchiveNow ? '' : priorJob,
       'Hire Date': hireDate,
       'Last Day': depDate,
       'Last Day Reason': depReason,
       'Rehire Date': '',
-      'Notes': isAlreadyDeparted ? histNotes : `Scheduled Departure: Last Day ${depDate} (${depReason}). Active on crew ${priorJob} until last day.${q.notes ? ' ' + q.notes : ''}`,
-      'Phone Number': targetEmpRow ? (targetEmpRow['Phone Number'] || '') : '',
-      'Email Address': targetEmpRow ? (targetEmpRow['Email Address'] || '') : '',
+      'Notes': histNotes,
+      'Phone Number': targetEmpRow ? (targetEmpRow['Phone Number'] || targetEmpRow['Phone'] || '') : '',
+      'Email Address': targetEmpRow ? (targetEmpRow['Email Address'] || targetEmpRow['Email'] || '') : '',
       'Glove Size': targetEmpRow ? (targetEmpRow['Glove Size'] || '') : '',
       'Sleeve Size': targetEmpRow ? (targetEmpRow['Sleeve Size'] || '') : ''
     };
 
     if (histTable) {
-      await this.db.addMutation({
-        action: 'ADD_ROW',
-        sheetName: histTable.name || 'Employee History',
-        tableKey: 'employee_history',
-        itemIdentifier: empName,
-        rowData: histRow
+      const alreadyLogged = (histTable.rows || []).some(h => {
+        const hName = String(h['Employee Name'] || h['Name'] || '').trim().toLowerCase();
+        if (hName !== empNameLower) return false;
+        const hEv = String(h['Event Type'] || h['Event'] || '').trim().toLowerCase();
+        const hDate = String(h['Last Day'] || h['Date'] || '').trim();
+        if (shouldArchiveNow) {
+          const isFinalDepEv = (hEv.includes('quit') || hEv.includes('terminat') || hEv.includes('layoff')) && !hEv.includes('scheduled');
+          return isFinalDepEv && hDate === depDate;
+        }
+        return hEv.includes('scheduled departure') && hDate === depDate;
       });
+
+      if (!alreadyLogged) {
+        await this.db.addMutation({
+          action: 'ADD_ROW',
+          sheetName: histTable.name || 'Employee History',
+          tableKey: 'employee_history',
+          itemIdentifier: empName,
+          rowData: histRow
+        });
+        if (this.db._dirtyTablesForSync && typeof this.db._dirtyTablesForSync.add === 'function') {
+          this.db._dirtyTablesForSync.add('employee_history');
+        }
+      }
     }
 
     // 2. Employees table update
     if (targetEmpRow) {
-      const secCol = (empTable.headers && empTable.headers.includes('Secondary Job #') && !empTable.headers.includes('Secondary Job Number'))
-        ? 'Secondary Job #'
-        : 'Secondary Job Number';
       const updatedFields = {
         'Last Day': depDate,
         'Last Day Reason': depReason
@@ -7537,25 +7758,30 @@ class CrewPlanningEngine {
       targetEmpRow['Last Day'] = depDate;
       targetEmpRow['Last Day Reason'] = depReason;
 
-      if (isAlreadyDeparted) {
+      if (shouldArchiveNow) {
         targetEmpRow['Location'] = 'Previous Employee';
         targetEmpRow['Status'] = 'Previous Employee';
-        targetEmpRow['Job Number'] = '';
+        targetEmpRow[jobCol] = '';
+        if (jobCol !== 'Job Number') targetEmpRow['Job Number'] = '';
         targetEmpRow[secCol] = '';
+        if (secCol !== 'Secondary Job Number') targetEmpRow['Secondary Job Number'] = '';
         updatedFields['Location'] = 'Previous Employee';
         updatedFields['Status'] = 'Previous Employee';
-        updatedFields['Job Number'] = '';
+        updatedFields[jobCol] = '';
         updatedFields[secCol] = '';
       } else {
-        const curNote = String(targetEmpRow['Notes'] || '').trim();
+        const curNote = String(targetEmpRow['Notes'] || '')
+          .replace(/\s*\|\s*Scheduled Last Day:[^|]*/gi, '')
+          .replace(/^Scheduled Last Day:[^|]*(\s*\|\s*)?/gi, '')
+          .trim();
         const schedNote = `Scheduled Last Day: ${depDate} (${depReason})`;
-        if (!curNote.includes('Scheduled Last Day')) {
-          targetEmpRow['Notes'] = curNote ? `${curNote} | ${schedNote}` : schedNote;
-          updatedFields['Notes'] = targetEmpRow['Notes'];
-        }
+        targetEmpRow['Notes'] = curNote ? `${curNote} | ${schedNote}` : schedNote;
+        updatedFields['Notes'] = targetEmpRow['Notes'];
       }
 
-      if (empTable.rawGrid && actualRowIdx > 0 && empTable.rawGrid[actualRowIdx - 1]) {
+      if (typeof this.db.syncRowToRawGrid === 'function') {
+        this.db.syncRowToRawGrid(empTable, targetEmpRow);
+      } else if (empTable.rawGrid && actualRowIdx > 0 && empTable.rawGrid[actualRowIdx - 1]) {
         const gRow = empTable.rawGrid[actualRowIdx - 1];
         const headers = empTable.headers || [];
         const locIdx = headers.findIndex(h => h.toLowerCase() === 'location');
@@ -7566,7 +7792,7 @@ class CrewPlanningEngine {
         const secIdx = headers.findIndex(h => h.toLowerCase() === secCol.toLowerCase());
         const notesIdx = headers.findIndex(h => h.toLowerCase() === 'notes');
 
-        if (isAlreadyDeparted) {
+        if (shouldArchiveNow) {
           if (locIdx !== -1) gRow[locIdx] = 'Previous Employee';
           if (statIdx !== -1) gRow[statIdx] = 'Previous Employee';
           if (jobIdx !== -1) gRow[jobIdx] = '';
@@ -7587,7 +7813,98 @@ class CrewPlanningEngine {
         itemIdentifier: empName,
         updatedFields: updatedFields
       });
+      if (this.db._dirtyTablesForSync && typeof this.db._dirtyTablesForSync.add === 'function') {
+        this.db._dirtyTablesForSync.add('employees');
+      }
       this.invalidateEmpLookupCache();
+    }
+
+    // 3. When archiving immediately: update Expiring Certs location & Job Tracking foreman if needed
+    if (shouldArchiveNow) {
+      const certsTable = this.db.getTable('expiring_certs');
+      if (certsTable && Array.isArray(certsTable.rows)) {
+        for (let rIdx = 0; rIdx < certsTable.rows.length; rIdx++) {
+          const cr = certsTable.rows[rIdx];
+          const cName = String(cr['Employee Name'] || cr['Name'] || Object.values(cr)[0] || '').trim().toLowerCase();
+          if (cName === empNameLower && String(cr['Location'] || '').trim().toLowerCase() !== 'previous employee') {
+            cr['Location'] = 'Previous Employee';
+            const certRowNum = cr._rowIdx || (rIdx + 2);
+            if (typeof this.db.syncRowToRawGrid === 'function') {
+              this.db.syncRowToRawGrid(certsTable, cr);
+            } else if (certsTable.rawGrid && certsTable.headers && certsTable.rawGrid[certRowNum - 1]) {
+              const cLocIdx = certsTable.headers.indexOf('Location');
+              if (cLocIdx !== -1) certsTable.rawGrid[certRowNum - 1][cLocIdx] = 'Previous Employee';
+            }
+            await this.db.addMutation({
+              action: 'UPDATE_ROW',
+              sheetName: certsTable.name || 'Expiring Certs',
+              tableKey: 'expiring_certs',
+              itemIdentifier: empName,
+              row: certRowNum,
+              updatedFields: { 'Location': 'Previous Employee' }
+            });
+          }
+        }
+      }
+
+      // If departing employee was listed as Foreman in Job Tracking, promote highest-ranking remaining active member
+      const jtTable = this.db.getTable('job_tracking');
+      if (jtTable && Array.isArray(jtTable.rows)) {
+        for (let jIdx = 0; jIdx < jtTable.rows.length; jIdx++) {
+          const jtRow = jtTable.rows[jIdx];
+          const jtForeman = String(jtRow['Foreman'] || '').trim();
+          const jtJob = String(jtRow['Job Number'] || jtRow['Job #'] || '').trim().replace(/\.\d+.*$/, '').trim();
+          if (jtForeman && this.isCrewForeman({ foreman: jtForeman }, empName)) {
+            const remainingMembers = (empTable.rows || [])
+              .filter(r => {
+                const rName = String(r['Employee Name'] || r['Name'] || '').trim();
+                if (!rName || rName.toLowerCase() === empNameLower) return false;
+                if (this.isEmployeeDepartedOrPrevious(rName, null, r)) return false;
+                const rBase = String(r[jobCol] || r['Job Number'] || r['Job #'] || '').trim().replace(/\.\d+.*$/, '').trim();
+                return Boolean(jtJob && rBase.toLowerCase() === jtJob.toLowerCase());
+              })
+              .map(r => ({
+                name: String(r['Employee Name'] || r['Name'] || '').trim(),
+                classification: String(r['Job Classification'] || r['Classification'] || r['Role'] || '').trim(),
+                role: String(r['Role'] || r['Job Classification'] || '').trim()
+              }));
+            const nextForeman = this.pickBestForeman(remainingMembers);
+            jtRow['Foreman'] = nextForeman;
+            const jtRowNum = jtRow._rowIdx || (jIdx + 2);
+            if (typeof this.db.syncRowToRawGrid === 'function') {
+              this.db.syncRowToRawGrid(jtTable, jtRow);
+            }
+            await this.db.addMutation({
+              action: 'UPDATE_ROW',
+              sheetName: jtTable.name || 'Job Tracking',
+              tableKey: 'job_tracking',
+              itemIdentifier: jtJob || priorBaseJob,
+              row: jtRowNum,
+              updatedFields: { 'Foreman': nextForeman }
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Persist snapshot & refresh dependent engines (Employee Resolver, Previous Employees, open Profile)
+    if (typeof this.db.persistSnapshot === 'function') {
+      await this.db.persistSnapshot(this.db.snapshot);
+    }
+    if (typeof window !== 'undefined') {
+      if (window.employeeResolver && typeof window.employeeResolver.rebuildIndex === 'function') {
+        window.employeeResolver.rebuildIndex();
+      }
+      if (shouldArchiveNow && window.previousEmployeesEngine && typeof window.previousEmployeesEngine.renderWorkspace === 'function') {
+        window.previousEmployeesEngine.renderWorkspace({ forceFull: true });
+      }
+      const profModal = typeof document !== 'undefined' ? document.getElementById('employee-profile-modal') : null;
+      const openProfName = window.employeeProfileEngine?.currentEmployeeData?.displayName || '';
+      if (profModal && profModal.classList.contains('active') &&
+          openProfName && String(openProfName).trim().toLowerCase() === empNameLower &&
+          typeof window.employeeProfileEngine.openProfileModal === 'function') {
+        window.employeeProfileEngine.openProfileModal(empName, window.employeeProfileEngine.currentActiveTab);
+      }
     }
   }
 
@@ -7626,6 +7943,9 @@ class CrewPlanningEngine {
         });
       });
 
+      const jobCol = (empTable.headers && empTable.headers.includes('Job #') && !empTable.headers.includes('Job Number'))
+        ? 'Job #'
+        : 'Job Number';
       const secCol = (empTable.headers && empTable.headers.includes('Secondary Job #') && !empTable.headers.includes('Secondary Job Number'))
         ? 'Secondary Job #'
         : 'Secondary Job Number';
@@ -7651,19 +7971,22 @@ class CrewPlanningEngine {
 
           // Has the employee's last day arrived or passed?
           if (!wasRehiredLater && lastDayDate && lastDayDate.getTime() <= todayEnd.getTime()) {
-            const priorLoc = row['Location'] || 'Helena';
-            const priorJob = row['Job Number'] || 'N/A';
+            const priorLoc = String(row['Location'] || 'Helena').replace(/\s*\([^)]*\)/g, '').trim() || 'Helena';
+            const priorJob = String(row[jobCol] || row['Job Number'] || row['Job #'] || 'N/A').trim() || 'N/A';
             const reason = row['Last Day Reason'] || planDep?.reason || 'Quit';
 
             row['Location'] = 'Previous Employee';
             row['Status'] = 'Previous Employee';
-            row['Job Number'] = '';
+            row[jobCol] = '';
+            if (jobCol !== 'Job Number') row['Job Number'] = '';
             row[secCol] = '';
             row['Last Day'] = lastDayStr;
             row['Last Day Reason'] = reason;
 
             const actualRowIdx = row._rowIdx || (i + 2);
-            if (empTable.rawGrid && empTable.rawGrid[actualRowIdx - 1]) {
+            if (typeof this.db.syncRowToRawGrid === 'function') {
+              this.db.syncRowToRawGrid(empTable, row);
+            } else if (empTable.rawGrid && empTable.rawGrid[actualRowIdx - 1]) {
               const gRow = empTable.rawGrid[actualRowIdx - 1];
               const headers = empTable.headers || [];
               const locIdx = headers.findIndex(h => h.toLowerCase() === 'location');
@@ -7690,18 +8013,19 @@ class CrewPlanningEngine {
               updatedFields: {
                 'Location': 'Previous Employee',
                 'Status': 'Previous Employee',
-                'Job Number': '',
+                [jobCol]: '',
                 [secCol]: '',
                 'Last Day': lastDayStr,
                 'Last Day Reason': reason
               }
             });
 
-            // Check if milestone for this departure / employment stint is already logged in history
+            // Check if final departure milestone for this employment stint is already logged in history
             const alreadyLogged = (histTable?.rows || []).some(h => {
               const hName = String(h['Employee Name'] || h['Name'] || '').trim().toLowerCase();
               const hEv = String(h['Event Type'] || '').toLowerCase();
-              if (hName !== eName.toLowerCase() || (!hEv.includes('quit') && !hEv.includes('terminat'))) return false;
+              const isFinalDep = (hEv.includes('quit') || hEv.includes('terminat') || hEv.includes('layoff')) && !hEv.includes('scheduled');
+              if (hName !== eName.toLowerCase() || !isFinalDep) return false;
               const hLastDay = String(h['Last Day'] || h['Date'] || '').trim();
               if (hLastDay && hLastDay === lastDayStr) return true;
               if (rehireDt) {
@@ -7716,9 +8040,10 @@ class CrewPlanningEngine {
                 'Date': lastDayStr,
                 'Employee Name': eName,
                 'Name': eName,
-                'Event Type': (reason === 'Quit' || reason === 'Resigned') ? 'Quit' : 'Termination',
+                'Event Type': (reason === 'Quit' || reason === 'Resigned') ? 'Quit' : (reason === 'Layoff' ? 'Layoff' : 'Terminated'),
                 'Location': 'Previous Employee',
                 'Job Number': '',
+                'Hire Date': row['Hire Date'] || '',
                 'Last Day': lastDayStr,
                 'Last Day Reason': reason,
                 'Notes': `Departed (${reason}) · Prior Location: ${priorLoc}, Prior Crew: ${priorJob}. Automatically moved to Previous Employees on last day.`
@@ -7740,11 +8065,19 @@ class CrewPlanningEngine {
       if (archivedCount > 0) {
         this.invalidateEmpLookupCache();
         this.purgeDepartedAcrossAllDraftPlans();
-        if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-          window.showToast(`🚪 Automatically transitioned ${archivedCount} employee(s) whose last day arrived to Previous Employees.`, 'info');
-        }
-        if (typeof window !== 'undefined' && window.sheetNavigator?.currentSheetKey === 'employees' && window.sheetNavigator?.employeeViewMode === 'planning') {
-          this.refreshView();
+        if (typeof window !== 'undefined') {
+          if (window.employeeResolver && typeof window.employeeResolver.rebuildIndex === 'function') {
+            window.employeeResolver.rebuildIndex();
+          }
+          if (window.previousEmployeesEngine && typeof window.previousEmployeesEngine.renderWorkspace === 'function') {
+            window.previousEmployeesEngine.renderWorkspace({ forceFull: true });
+          }
+          if (typeof window.showToast === 'function') {
+            window.showToast(`🚪 Automatically transitioned ${archivedCount} employee(s) whose last day arrived to Previous Employees.`, 'info');
+          }
+          if (window.sheetNavigator?.currentSheetKey === 'employees' && window.sheetNavigator?.employeeViewMode === 'planning') {
+            this.refreshView();
+          }
         }
       }
     } finally {

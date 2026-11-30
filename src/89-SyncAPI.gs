@@ -1875,6 +1875,27 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
     return sheetDataCache[k];
   }
 
+  function findExpiringCertRowInData(sData, mutObj) {
+    if (!sData || sData.length < 2 || !mutObj) return -1;
+    var emp = String(mutObj.employeeName || '').trim().toLowerCase();
+    var cert = String(mutObj.certName || mutObj.itemType || '').trim().toLowerCase();
+    if ((!emp || !cert) && mutObj.itemIdentifier && String(mutObj.itemIdentifier).indexOf('|') !== -1) {
+      var parts = String(mutObj.itemIdentifier).split('|');
+      if (!emp) emp = String(parts[0] || '').trim().toLowerCase();
+      if (!cert) cert = String(parts[1] || '').trim().toLowerCase();
+    }
+    if (!emp || !cert) return -1;
+    var targetIsEval = cert.indexOf('eval') !== -1;
+    for (var r = 1; r < sData.length; r++) {
+      var rEmp = String(sData[r][0] || '').trim().toLowerCase();
+      var rCert = String(sData[r][1] || '').trim().toLowerCase();
+      if (rEmp !== emp) continue;
+      if (cert.indexOf('crane') !== -1 && rCert.indexOf('crane') !== -1 && ((rCert.indexOf('eval') !== -1) !== targetIsEval)) continue;
+      if (rCert === cert) return r + 1;
+    }
+    return -1;
+  }
+
   if (detectConflicts && !force) {
     for (var cm = 0; cm < mutations.length; cm++) {
       var cMut = mutations[cm];
@@ -1883,8 +1904,13 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
       var cSheet = cSheetName && ss ? getSheetCaseInsensitive(cSheetName) : null;
       if (!cSheet) continue;
 
+      var cSheetLower = String(cSheetName || '').toLowerCase();
       var targetRow = cMut.row;
-      if (cMut.itemIdentifier) {
+      if (cSheetLower.indexOf('expiring cert') !== -1) {
+        var certSData = getCachedSheetData(cSheetName, cSheet);
+        var certRow = findExpiringCertRowInData(certSData, cMut);
+        if (certRow !== -1) targetRow = certRow;
+      } else if (cMut.itemIdentifier) {
         var idRow = getInvItemRowIndexFast(cSheet, cSheetName, cMut.itemIdentifier);
         if (idRow !== -1) targetRow = idRow;
       }
@@ -1897,6 +1923,16 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
         var curNorm = normalizeValForComparison(curVal);
         var oldNorm = normalizeValForComparison(cMut.oldValue);
         var newNorm = normalizeValForComparison(cMut.value);
+
+        // Treat Google Sheets SMS placeholders ("💬 Send SMS", "No Phone") as equivalent to empty for Expiring Certs SMS column
+        if (cSheetLower.indexOf('expiring cert') !== -1 && (cMut.col === 9 || String(cMut.header || '').toLowerCase().indexOf('sms') !== -1)) {
+          var isPlaceholder = function(v) {
+            return v === '' || v.indexOf('send sms') !== -1 || v === 'no phone';
+          };
+          if (isPlaceholder(curNorm) && isPlaceholder(oldNorm)) {
+            curNorm = oldNorm;
+          }
+        }
 
         if (curNorm !== oldNorm && curNorm !== newNorm) {
           conflicts.push({
@@ -2041,7 +2077,15 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
           var sNameLower = String(sheetName || '').toLowerCase();
           var isHistorySheet = sNameLower.indexOf('history') !== -1;
 
-          if (!isHistorySheet && mut.itemIdentifier) {
+          if (sNameLower.indexOf('expiring cert') !== -1) {
+            var certData = activeSheetData[sheetName];
+            if (!certData) {
+              certData = sheet.getDataRange().getValues();
+              activeSheetData[sheetName] = certData;
+            }
+            var resolvedCertRow = findExpiringCertRowInData(certData, mut);
+            if (resolvedCertRow !== -1) targetRow = resolvedCertRow;
+          } else if (!isHistorySheet && mut.itemIdentifier) {
             var foundRow = getInvItemRowIndexFast(sheet, sheetName, mut.itemIdentifier);
             if (foundRow !== -1) targetRow = foundRow;
           } else if (isHistorySheet && mut.itemIdentifier && mut.oldValue !== undefined && mut.oldValue !== null && mut.col) {
@@ -2708,12 +2752,15 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
               }
               
               if (sheetLower === 'expiring certs' || sheetLower.indexOf('expiring cert') !== -1) {
-                try {
-                  if (typeof handleExpiringCertDateChange === 'function') {
-                    handleExpiringCertDateChange(ss, sheet, targetRow, colToWrite);
+                var isCertDateColEdit = (colToWrite === 3 || colToWrite === 4 || hLower.indexOf('acquired') !== -1 || hLower.indexOf('expiration') !== -1);
+                if (isCertDateColEdit) {
+                  try {
+                    if (typeof handleExpiringCertDateChange === 'function') {
+                      handleExpiringCertDateChange(ss, sheet, targetRow, colToWrite);
+                    }
+                  } catch (certErr) {
+                    Logger.log('applyBatchSyncMutations Expiring Certs handler error: ' + certErr);
                   }
-                } catch (certErr) {
-                  Logger.log('applyBatchSyncMutations Expiring Certs handler error: ' + certErr);
                 }
               }
             } catch (swapErr) {

@@ -399,6 +399,20 @@ class TimeBreakdownEngine {
 
     const cleanNotes = rawNotes ? String(rawNotes).replace(/\r?\n+/g, ' ').replace(/[.\s]+$/, '').trim() : '';
     if (cleanNotes && cleanNotes.includes('Recorded from Rubber PPE Tracker')) {
+      const mPicked = cleanNotes.match(/Picked\s+([^#]+)#([^\s(]+)(?:\s*\(([^)]+)\))?\s+for\s+delivery\s+to\s+(.+?)(?:\s+on\s+Crew\s+([^(]+?))?(?:\s*\(([^)]+)\))?\s*\.\s*\(Recorded/i);
+      if (mPicked) {
+        const itemType = mPicked[1].trim().toLowerCase();
+        const itemNum = mPicked[2].trim();
+        const specs = mPicked[3] ? ` (${mPicked[3].trim()})` : '';
+        const emp = mPicked[4].trim();
+        const crew = mPicked[5] ? mPicked[5].replace(/\.+$/, '').trim() : '';
+        const loc = mPicked[6] ? mPicked[6].trim() : '';
+        const tagParts = [];
+        if (crew) tagParts.push(`Crew ${crew}`);
+        if (loc) tagParts.push(loc);
+        const tag = tagParts.length > 0 ? ` (${tagParts.join(', ')})` : '';
+        return `Picked and packed ${itemType} #${itemNum}${specs} in the shop for delivery to ${emp}${tag}.`;
+      }
       const m = cleanNotes.match(/Assigned\s+([^#]+)#([^\s(]+)(?:\s*\(([^)]+)\))?\s+to\s+(.+?)(?:\s+on\s+Crew\s+([^,]+?))?\s+at\s+([^.]+?)\s*\.\s*\(Recorded/i);
       if (m) {
         const itemType = m[1].trim().toLowerCase();
@@ -412,6 +426,9 @@ class TimeBreakdownEngine {
         if (loc) tagParts.push(loc);
         const tag = tagParts.length > 0 ? ` (${tagParts.join(", ")})` : "";
         return `Assigned and staged initial ${itemType} #${itemNum}${specs} in the shop for ${emp}${tag}.`;
+      }
+      if (/^picked\b/i.test(title)) {
+        return `Picked and packed ${title.replace(/^picked\s+/i, '')} in the shop for field delivery.`;
       }
       return `Assigned and staged ${title} in the shop for field delivery.`;
     }
@@ -723,6 +740,7 @@ class TimeBreakdownEngine {
           const cleanNew = (rawPick === '—' || rawPick === '-') ? '' : rawPick;
           const cleanOld = String(entry.currentItemNum || '').trim();
           const isReclaim = !cleanNew;
+          const isNewAssignment = Boolean(!cleanOld && cleanNew);
           const normEmp = this.normalizeEmpName(empClean).toLowerCase();
           const dedupe = `${cfg.label}_${normEmp}_${cleanNew}_${cleanOld}`.toLowerCase();
 
@@ -741,12 +759,13 @@ class TimeBreakdownEngine {
           if (daysMap[dKey]) {
             if (!seenSwapKeys.has(dedupe)) {
               seenSwapKeys.add(dedupe);
-              const sKey = `${cfg.sw}|${empClean.toLowerCase()}|${cfg.label.toLowerCase()}|${cleanOld.toLowerCase()}`;
+              const sKey = `${cfg.sw}|${empClean.toLowerCase()}|${cfg.label.toLowerCase()}|${(cleanOld || cleanNew).toLowerCase()}`;
               const officeInfo = getSwapOfficeInfo(sKey, empClean, cleanOld, cleanNew, cfg.label, dKey);
               const swapObj = {
-                type: isReclaim ? `${cfg.label} Reclaim` : `${cfg.label} Swap`,
+                type: isReclaim ? `${cfg.label} Reclaim` : (isNewAssignment ? `New ${cfg.label} Assignment` : `${cfg.label} Swap`),
                 label: cfg.label,
                 isReclaim: isReclaim,
+                isNewAssignment: isNewAssignment,
                 employee: empClean,
                 oldItem: cleanOld,
                 newItem: cleanNew,
@@ -844,7 +863,7 @@ class TimeBreakdownEngine {
               if (!seenSwapKeys.has(dedupe)) {
                 seenSwapKeys.add(dedupe);
                 const empInfo = empMap[empClean.toLowerCase()] || {};
-                const sKey = `${cfg.sw}|${empClean.toLowerCase()}|${cfg.label.toLowerCase()}|${oldItem.toLowerCase()}`;
+                const sKey = `${cfg.sw}|${empClean.toLowerCase()}|${cfg.label.toLowerCase()}|${(oldItem || cleanNew).toLowerCase()}`;
                 const officeInfo = getSwapOfficeInfo(sKey, empClean, oldItem, cleanNew, cfg.label, dKey);
                 const swapObj = {
                   type: isReclaim ? `${cfg.label} Reclaim` : (isNewAssignment ? `New ${cfg.label} Assignment` : `${cfg.label} Swap`),
@@ -1412,7 +1431,7 @@ class TimeBreakdownEngine {
     const resolveTaskLocation = (task) => {
       const rawText = (String(task.title || '') + ' ' + String(task.notes || '')).toLowerCase();
       // Rubber PPE Tracker records and shop staging/prep actions are done in Helena
-      if (rawText.includes('recorded from rubber ppe tracker') || (task.title && task.title.toLowerCase().startsWith('assigned rubber')) || rawText.includes('in the shop') || rawText.includes('staged initial') || rawText.includes('staged in the shop') || rawText.includes('assigned and staged')) {
+      if (rawText.includes('recorded from rubber ppe tracker') || (task.title && (task.title.toLowerCase().startsWith('assigned rubber') || task.title.toLowerCase().startsWith('picked rubber'))) || rawText.includes('in the shop') || rawText.includes('staged initial') || rawText.includes('staged in the shop') || rawText.includes('assigned and staged')) {
         return 'Helena';
       }
       // Personal appointments (Dentist, etc.) are handled locally in Helena

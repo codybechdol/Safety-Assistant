@@ -3659,13 +3659,14 @@ class LocalDatabase {
   /**
    * Save a manual pick override for an employee on a swap sheet
    */
-  saveManualPick(swapTableKey, empName, currentItemNum, pickListNum, status = 'In Stock ✅', isPicked = false) {
+  saveManualPick(swapTableKey, empName, currentItemNum, pickListNum, status = 'In Stock ✅', isPicked = false, deliveredDate = '') {
     if (!swapTableKey || !empName) return;
     const cleanSheet = String(swapTableKey).toLowerCase().trim();
     const cleanEmp = String(empName).toLowerCase().trim();
     const cleanItem = String(currentItemNum || '').toLowerCase().trim();
     const cleanPick = String(pickListNum || '').trim();
-    const isPickedBool = Boolean(isPicked || String(status || '').toLowerCase().includes('ready for delivery'));
+    const statusLower = String(status || '').toLowerCase();
+    const isPickedBool = !statusLower.includes('delivered') && Boolean(isPicked || statusLower.includes('ready for delivery'));
 
     if (!this.snapshot) this.snapshot = { tables: {}, configs: {} };
     if (!this.snapshot.manualPicks) this.snapshot.manualPicks = {};
@@ -3694,6 +3695,7 @@ class LocalDatabase {
         currentItemNum: currentItemNum,
         empName: empName,
         isPicked: isPickedBool,
+        deliveredDate: deliveredDate || '',
         timestamp: new Date().toISOString()
       };
       this.snapshot.manualPicks[cleanSheet][compositeKey] = entry;
@@ -4959,6 +4961,27 @@ class LocalDatabase {
           }
         }
 
+        // For Expiring Certs, match by (Employee Name, Cert Type) first so row sorting never shifts a remote edit
+        if (!row && sheetNameLower.includes('certs')) {
+          let empTarget = String(mut.employeeName || '').trim().toLowerCase();
+          let certTarget = String(mut.certName || mut.itemType || '').trim().toLowerCase();
+          if ((!empTarget || !certTarget) && mut.itemIdentifier && String(mut.itemIdentifier).includes('|')) {
+            const parts = String(mut.itemIdentifier).split('|');
+            if (!empTarget) empTarget = String(parts[0] || '').trim().toLowerCase();
+            if (!certTarget) certTarget = String(parts[1] || '').trim().toLowerCase();
+          }
+          if (empTarget && certTarget) {
+            const targetIsEval = certTarget.includes('eval');
+            row = table.rows.find(r => {
+              const rEmp = String(r['Employee Name'] || r['Employee'] || r['Name'] || '').trim().toLowerCase();
+              const rType = String(r['Item Type'] || r['Cert Type'] || r['Certification'] || r['Type'] || '').trim().toLowerCase();
+              if (rEmp !== empTarget) return false;
+              if (certTarget.includes('crane') && rType.includes('crane') && (rType.includes('eval') !== targetIsEval)) return false;
+              return rType === certTarget;
+            });
+          }
+        }
+
         // For history/multi-item tables or if not matched by itemIdentifier, match strictly by row index
         if (!row && mut.row) {
           row = table.rows.find(r => r._rowIdx === mut.row);
@@ -4973,7 +4996,7 @@ class LocalDatabase {
           row[colHeader] = mut.value;
 
           let gridRowIdx = -1;
-          if (!isMultiItemTable && row._rowIdx && row._rowIdx >= 2) {
+          if ((!isMultiItemTable || sheetNameLower.includes('certs')) && row._rowIdx && row._rowIdx >= 2) {
             gridRowIdx = row._rowIdx - 1;
           } else if (typeof mut.row === 'number' && mut.row >= 2) {
             gridRowIdx = mut.row - 1;
@@ -5483,13 +5506,38 @@ class LocalDatabase {
         if (!table.rows) table.rows = [];
         if (!table.rawGrid) table.rawGrid = [table.headers || Object.keys(mut.rowData)];
         
-        const isHistoryTable = (mut.tableKey && mut.tableKey.endsWith('_history')) ||
-                               (mut.sheetName && mut.sheetName.toLowerCase().includes('history'));
+        const isEmpHistoryTable = (mut.tableKey === 'employee_history') ||
+                                  (String(mut.sheetName || '').trim().toLowerCase() === 'employee history');
+        const isHistoryTable = !isEmpHistoryTable && (
+          (mut.tableKey && mut.tableKey.endsWith('_history')) ||
+          (mut.sheetName && mut.sheetName.toLowerCase().includes('history'))
+        );
 
         const isLocationsTable = (mut.tableKey === 'locations') || (String(mut.sheetName || '').trim().toLowerCase() === 'locations');
 
         let exists = false;
-        if (isHistoryTable) {
+        if (isEmpHistoryTable) {
+          const mDate = String(mut.rowData['Date'] || mut.rowData['Date Changed'] || '').trim();
+          const mName = String(mut.rowData['Employee Name'] || mut.rowData['Name'] || '').trim().toLowerCase();
+          const mEvent = String(mut.rowData['Event Type'] || mut.rowData['Event'] || mut.rowData['Action'] || '').trim().toLowerCase();
+          const mJob = String(mut.rowData['Job Number'] || mut.rowData['Job #'] || '').trim().toLowerCase();
+          const mLastDay = String(mut.rowData['Last Day'] || '').trim();
+          const mNotes = String(mut.rowData['Notes'] || mut.rowData['Details'] || '').trim().toLowerCase();
+          exists = Boolean(mName) && table.rows.some(r => {
+            const rDate = String(r['Date'] || r['Date Changed'] || '').trim();
+            const rName = String(r['Employee Name'] || r['Name'] || '').trim().toLowerCase();
+            const rEvent = String(r['Event Type'] || r['Event'] || r['Action'] || '').trim().toLowerCase();
+            const rJob = String(r['Job Number'] || r['Job #'] || '').trim().toLowerCase();
+            const rLastDay = String(r['Last Day'] || '').trim();
+            const rNotes = String(r['Notes'] || r['Details'] || '').trim().toLowerCase();
+            return rName === mName &&
+                   rDate === mDate &&
+                   rEvent === mEvent &&
+                   rJob === mJob &&
+                   (!mLastDay || !rLastDay || rLastDay === mLastDay) &&
+                   (!mNotes || !rNotes || rNotes === mNotes);
+          });
+        } else if (isHistoryTable) {
           const mDate = String(mut.rowData['Date Assigned'] || mut.rowData['Date'] || Object.values(mut.rowData)[0] || '').trim();
           const mAssigned = String(mut.rowData['Assigned To'] || mut.rowData['Employee Name'] || mut.rowData['Name'] || '').trim().toLowerCase();
           const mItem = String(mut.rowData['Item #'] || mut.rowData['Serial #'] || mut.rowData['Job Number'] || Object.values(mut.rowData)[1] || '').trim().toLowerCase();
@@ -5541,6 +5589,18 @@ class LocalDatabase {
           const gridRow = table.headers.map(h => {
             if (newRowObj[h] !== undefined) return newRowObj[h];
             const hLower = String(h || '').trim().toLowerCase();
+            for (const k of Object.keys(newRowObj)) {
+              if (String(k || '').trim().toLowerCase() === hLower) return newRowObj[k];
+            }
+            if (['employee name', 'name', 'employee'].includes(hLower)) {
+              return newRowObj['Employee Name'] || newRowObj['Name'] || newRowObj['Employee'] || '';
+            }
+            if (['event type', 'event', 'action'].includes(hLower)) {
+              return newRowObj['Event Type'] || newRowObj['Event'] || newRowObj['Action'] || '';
+            }
+            if (['date', 'date changed'].includes(hLower)) {
+              return newRowObj['Date'] || newRowObj['Date Changed'] || '';
+            }
             if (['item #', 'item', 'glove', 'sleeve', 'blanket', 'mack', 'hv tester', 'phasing set', 'aed', 'serial #', 'serial', 'item number', 'hvt #', 'hvt', 'ps #', 'aed #', 'ground', 'ground #', 'hot stick', 'hot stick #'].includes(hLower)) {
               return newRowObj['Item #'] || newRowObj['HV Tester'] || newRowObj['HVT #'] || newRowObj['Phasing Set'] || newRowObj['PS #'] || newRowObj['AED'] || newRowObj['AED #'] || newRowObj['Glove'] || newRowObj['Sleeve'] || newRowObj['Blanket'] || newRowObj['MACK'] || newRowObj['Ground #'] || newRowObj['Hot Stick #'] || newRowObj['Serial #'] || '';
             }

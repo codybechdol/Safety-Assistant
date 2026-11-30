@@ -1083,11 +1083,12 @@ class EmployeeProfileEngine {
               job: rawJob
             });
           } else if (isTerm) {
+            const isSchedDep = eventLower.includes('scheduled');
             employeeHistory.push({
               type: 'term',
               date: dateStr,
-              event: '🚪 Departure / Termination',
-              details: rawDetails || `Separated from employment`,
+              event: isSchedDep ? '📅 Scheduled Departure' : '🚪 Departure / Termination',
+              details: rawDetails || (isSchedDep ? `Scheduled departure recorded` : `Separated from employment`),
               location: rawLoc,
               job: rawJob
             });
@@ -1237,21 +1238,35 @@ class EmployeeProfileEngine {
       });
     }
 
-    // C. Baseline Career Milestone Fallback for Former Employees if no history rows were logged
-    if (employeeHistory.length === 0 && primaryRow) {
-      if (prevRow || location === 'Previous Employee' || (primaryRow && String(primaryRow['Status'] || '').toLowerCase().includes('prev'))) {
-        const lastReason = prevRow ? (prevRow['Last Day Reason'] || prevRow['Reason'] || prevRow['Notes'] || 'Separated') : 'Previous Employee Archive';
-        const lastDate = prevRow ? (prevRow['Last Day'] || prevRow['Date'] || '') : '';
+    // C. Baseline Career Milestone Fallback for Former / Departing Employees if no departure milestone was logged
+    if (primaryRow) {
+      const hasTermInHistory = employeeHistory.some(e => e.type === 'term');
+      const primaryLastDay = String(primaryRow['Last Day'] || primaryRow['Term Date'] || '').trim();
+      const primaryLastReason = String(primaryRow['Last Day Reason'] || primaryRow['Reason'] || '').trim();
+      const isPrimaryPrev = Boolean(
+        prevRow ||
+        String(location || '').toLowerCase().includes('previous') ||
+        String(primaryRow['Status'] || '').toLowerCase().includes('prev')
+      );
+
+      if (!hasTermInHistory && (isPrimaryPrev || primaryLastDay)) {
+        const lastReason = primaryLastReason || (prevRow ? (prevRow['Last Day Reason'] || prevRow['Reason'] || prevRow['Notes'] || 'Separated') : 'Previous Employee Archive');
+        const lastDate = primaryLastDay || (prevRow ? (prevRow['Last Day'] || prevRow['Date'] || '') : '');
+        const parsedLast = lastDate ? this.parseDate(lastDate) : null;
+        const isFutureScheduled = Boolean(!isPrimaryPrev && parsedLast && parsedLast.getTime() > todayEnd.getTime());
         employeeHistory.push({
           type: 'term',
           date: lastDate || 'Archive Record',
-          event: '🚪 Departure / Archive Record',
-          details: `Status: Previous Employee · ${lastReason}`,
+          event: isFutureScheduled ? '📅 Scheduled Departure' : '🚪 Departure / Termination',
+          details: isFutureScheduled
+            ? `Scheduled Last Day: ${lastDate} (${lastReason || 'Quit'})`
+            : `Status: Previous Employee · ${lastReason}`,
           location: location || 'Helena',
           job: jobNumber || 'N/A'
         });
       }
-      if (hireDate) {
+
+      if (employeeHistory.length === 0 && hireDate) {
         employeeHistory.push({
           type: 'hire',
           date: hireDate,
@@ -4564,32 +4579,88 @@ class EmployeeProfileEngine {
               </button>
             </td>
             <td style="text-align: center;">
-              <div style="display: flex; align-items: center; justify-content: center; gap: 6px;">
-                <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; border-color: rgba(59, 130, 246, 0.4); color: #93c5fd;" title="Edit Date Acquired and Expiration Date for ${this.escapeHtml(c.certType)}" onclick="window.employeeProfileEngine.openEditCertModal('${this.escapeHtml(data.displayName)}', '${this.escapeHtml(c.certType)}')">
-                  <span>✏️</span> Edit
-                </button>
-                ${c.smsStatus && (c.smsStatus.includes('Sent') || c.smsStatus.includes('Notified') || c.smsStatus.includes('Instruction') || c.smsStatus.includes('Registered')) ? `
-                  <span class="badge" style="background: ${c.smsStatus.toLowerCase().includes('instruction') ? 'rgba(5, 150, 105, 0.2)' : 'rgba(16, 185, 129, 0.2)'}; color: ${c.smsStatus.toLowerCase().includes('instruction') ? '#34d399' : '#4ade80'}; border: 1px solid ${c.smsStatus.toLowerCase().includes('instruction') ? 'rgba(5, 150, 105, 0.4)' : 'rgba(16, 185, 129, 0.4)'}; font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;" title="Notification logged (${this.escapeHtml(c.smsStatus)})">
-                    ${c.smsStatus.toLowerCase().includes('instruction') ? '📋 Instructions' : '✅ Notified'}${c.smsStatus.replace(/^instructions?\s*sent\s*:?\s*/i, '').replace(/^sent\s*/i, '').replace(/^notified\s*:?\s*/i, '').replace(/^registered\s*:?\s*/i, '').trim() ? `: ${this.escapeHtml(c.smsStatus.replace(/^instructions?\s*sent\s*:?\s*/i, '').replace(/^sent\s*/i, '').replace(/^notified\s*:?\s*/i, '').replace(/^registered\s*:?\s*/i, '').trim())}` : ''}
-                  </span>
-                  <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #93c5fd; border-color: rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.15); cursor: pointer; border-radius: 4px;" title="Send another SMS reminder to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}');}">
-                    💬 Resend
-                  </button>
-                  ${(c.certType && (c.certType.toLowerCase().includes('cpr') || c.certType.toLowerCase().includes('1st aid') || c.certType.toLowerCase().includes('first aid'))) ? `
-                    <button class="btn btn-primary" style="font-size: 11px; padding: 2px 7px; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: 1px solid #059669; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;" title="Send class instructions to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}');}">
-                      📅 Class Instructions
-                    </button>
-                  ` : ''}
-                ` : `
-                  <button class="btn btn-primary" style="font-size: 11px; padding: 2px 8px; background-color: #f59e0b; border: 1px solid #d97706; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);" title="Send SMS reminder to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}');}">
-                    💬 Send SMS
-                  </button>
-                  ${(c.certType && (c.certType.toLowerCase().includes('cpr') || c.certType.toLowerCase().includes('1st aid') || c.certType.toLowerCase().includes('first aid'))) ? `
-                    <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #34d399; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.15); cursor: pointer; border-radius: 4px;" title="Send class instructions directly to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}');}">
-                      📅 Class Instructions
-                    </button>
-                  ` : ''}
-                `}
+              <div style="display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;">
+                ${(() => {
+                  const isReadOnly = window.currentRoleMode === 'view_only';
+                  const ctLower = String(c.certType || '').toLowerCase().trim();
+                  const isClassCert = ctLower.includes('cpr') || ctLower.includes('1st aid') || ctLower.includes('first aid');
+                  const isCraneCert = (window.smsDialogEngine && typeof window.smsDialogEngine.isCraneCertType === 'function')
+                    ? window.smsDialogEngine.isCraneCertType(c.certType)
+                    : (ctLower.includes('crane') && !ctLower.includes('eval'));
+                  const smsInfo = (window.smsDialogEngine && typeof window.smsDialogEngine.parseCertSmsStatus === 'function')
+                    ? window.smsDialogEngine.parseCertSmsStatus(c.smsStatus)
+                    : { hasSmsNotif: Boolean(c.smsStatus && (c.smsStatus.includes('Sent') || c.smsStatus.includes('Notified') || c.smsStatus.includes('Instruction') || c.smsStatus.includes('Registered'))), smsKind: c.smsStatus && c.smsStatus.toLowerCase().includes('instruction') ? 'instructions' : 'notified', smsDate: '', smsSegment: c.smsStatus || '', isEnrolled: Boolean(c.smsStatus && c.smsStatus.toLowerCase().includes('enrolled')), enrolledDate: '' };
+                  const isCraneEnrolled = isCraneCert && smsInfo.isEnrolled;
+
+                  let out = '';
+                  if (!isReadOnly) {
+                    out += `
+                      <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; border-color: rgba(59, 130, 246, 0.4); color: #93c5fd;" title="Edit Date Acquired and Expiration Date for ${this.escapeHtml(c.certType)}" onclick="window.employeeProfileEngine.openEditCertModal('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}')">
+                        <span>✏️</span> Edit
+                      </button>
+                    `;
+                  }
+
+                  if (smsInfo.hasSmsNotif) {
+                    const isInst = smsInfo.smsKind === 'instructions';
+                    const isNotif = smsInfo.smsKind === 'notified';
+                    const badgeLabel = isInst ? '📋 Instructions' : (isNotif ? '✅ Notified' : '📱 SMS Sent');
+                    out += `
+                      <span class="badge" style="background: ${isInst ? 'rgba(5, 150, 105, 0.2)' : 'rgba(16, 185, 129, 0.2)'}; color: ${isInst ? '#34d399' : '#4ade80'}; border: 1px solid ${isInst ? 'rgba(5, 150, 105, 0.4)' : 'rgba(16, 185, 129, 0.4)'}; font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;" title="Notification logged (${this.escapeHtml(smsInfo.smsSegment || c.smsStatus)})">
+                        ${badgeLabel}${smsInfo.smsDate ? `: ${this.escapeHtml(smsInfo.smsDate)}` : ''}
+                      </span>
+                      ${!isReadOnly ? `
+                        <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #93c5fd; border-color: rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.15); cursor: pointer; border-radius: 4px;" title="Send another SMS reminder to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}', ${c.rowIdx !== null && c.rowIdx !== undefined ? c.rowIdx : 'null'});}">
+                          💬 Resend
+                        </button>
+                      ` : ''}
+                      ${isClassCert && !isReadOnly ? `
+                        <button class="btn btn-primary" style="font-size: 11px; padding: 2px 7px; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: 1px solid #059669; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;" title="Send class instructions to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}', ${c.rowIdx !== null && c.rowIdx !== undefined ? c.rowIdx : 'null'});}">
+                          📅 Class Instructions
+                        </button>
+                      ` : ''}
+                    `;
+                  } else {
+                    out += `
+                      ${!isReadOnly ? `
+                        <button class="btn btn-primary" style="font-size: 11px; padding: 2px 8px; background-color: #f59e0b; border: 1px solid #d97706; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);" title="Send SMS reminder to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}', ${c.rowIdx !== null && c.rowIdx !== undefined ? c.rowIdx : 'null'});}">
+                          💬 Send SMS
+                        </button>
+                      ` : ''}
+                      ${isClassCert && !isReadOnly ? `
+                        <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #34d399; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.15); cursor: pointer; border-radius: 4px;" title="Send class instructions directly to ${this.escapeHtml(data.displayName)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', '${this.escapeJs(c.expDate)}', ${c.rowIdx !== null && c.rowIdx !== undefined ? c.rowIdx : 'null'});}">
+                          📅 Class Instructions
+                        </button>
+                      ` : ''}
+                    `;
+                  }
+
+                  if (isCraneCert) {
+                    if (isReadOnly) {
+                      if (isCraneEnrolled) {
+                        out += `
+                          <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5); font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+                            🏗️ Class Enrolled${smsInfo.enrolledDate ? `: ${this.escapeHtml(smsInfo.enrolledDate)}` : ''}
+                          </span>
+                        `;
+                      }
+                    } else if (isCraneEnrolled) {
+                      out += `
+                        <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.55); background: rgba(14, 165, 233, 0.2); cursor: pointer; border-radius: 4px; font-weight: 800;" title="Confirmed enrolled in Crane Class${smsInfo.enrolledDate ? ` on ${this.escapeHtml(smsInfo.enrolledDate)}` : ''} — click to unmark" onclick="if(window.smsDialogEngine){window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', ${c.rowIdx !== null && c.rowIdx !== undefined ? c.rowIdx : 'null'});}">
+                          ☑️ Class Enrolled${smsInfo.enrolledDate ? `: ${this.escapeHtml(smsInfo.enrolledDate)}` : ''}
+                        </button>
+                      `;
+                    } else {
+                      out += `
+                        <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px; color: ${smsInfo.hasSmsNotif ? '#7dd3fc' : '#94a3b8'}; border-color: ${smsInfo.hasSmsNotif ? 'rgba(56, 189, 248, 0.45)' : 'rgba(148, 163, 184, 0.35)'}; background: ${smsInfo.hasSmsNotif ? 'rgba(14, 165, 233, 0.12)' : 'rgba(148, 163, 184, 0.08)'}; cursor: pointer; border-radius: 4px; font-weight: ${smsInfo.hasSmsNotif ? '700' : '600'};" title="Mark ${this.escapeHtml(data.displayName)} as enrolled in Crane Class" onclick="if(window.smsDialogEngine){window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(data.displayName)}', '${this.escapeJs(c.certType)}', ${c.rowIdx !== null && c.rowIdx !== undefined ? c.rowIdx : 'null'});}">
+                          ☐ Class Enrolled
+                        </button>
+                      `;
+                    }
+                  }
+
+                  return out;
+                })()}
               </div>
             </td>
             <td style="text-align: left; font-size: 11px; color: var(--text-muted);">
@@ -5458,6 +5529,7 @@ class EmployeeProfileEngine {
     const expValueToSave = formattedExp !== 'N/A' ? formattedExp : (isNonExp ? 'N/A' : '');
 
     try {
+      let didClearPrimarySms = false;
       const snap = this.db.getSnapshot();
       const certsTable = snap && snap.tables ? snap.tables['expiring_certs'] : null;
 
@@ -5502,6 +5574,11 @@ class EmployeeProfileEngine {
           const oldExp = matchedRow['Expiration Date'] || matchedRow['Expiration'] || '';
           const oldStat = matchedRow['Status'] || '';
           const oldNotes = matchedRow['Notes'] || '';
+          const oldSms = String(matchedRow['SMS'] || '').trim();
+          const didRenewDate = isNonExp
+            ? (acqValueToSave !== oldAcq && Boolean(acqValueToSave))
+            : (expValueToSave !== oldExp && Boolean(expValueToSave));
+          didClearPrimarySms = didRenewDate;
 
           // Mutations for offline outbox & sync back to Google Sheets
           if (rowIdx) {
@@ -5509,9 +5586,14 @@ class EmployeeProfileEngine {
               await this.db.addMutation({
                 action: 'UPDATE_CELL',
                 sheetName: 'Expiring Certs',
+                tableKey: 'expiring_certs',
                 row: rowIdx,
                 col: colAcq,
                 header: headers[colAcq - 1] || 'Date Acquired',
+                itemIdentifier: `${employeeName} | ${certType}`,
+                employeeName: employeeName,
+                certName: certType,
+                itemType: certType,
                 oldValue: oldAcq,
                 value: acqValueToSave
               });
@@ -5520,9 +5602,14 @@ class EmployeeProfileEngine {
               await this.db.addMutation({
                 action: 'UPDATE_CELL',
                 sheetName: 'Expiring Certs',
+                tableKey: 'expiring_certs',
                 row: rowIdx,
                 col: colExp,
                 header: headers[colExp - 1] || 'Expiration Date',
+                itemIdentifier: `${employeeName} | ${certType}`,
+                employeeName: employeeName,
+                certName: certType,
+                itemType: certType,
                 oldValue: oldExp,
                 value: expValueToSave
               });
@@ -5531,9 +5618,14 @@ class EmployeeProfileEngine {
               await this.db.addMutation({
                 action: 'UPDATE_CELL',
                 sheetName: 'Expiring Certs',
+                tableKey: 'expiring_certs',
                 row: rowIdx,
                 col: colStat,
                 header: headers[colStat - 1] || 'Status',
+                itemIdentifier: `${employeeName} | ${certType}`,
+                employeeName: employeeName,
+                certName: certType,
+                itemType: certType,
                 oldValue: oldStat,
                 value: status
               });
@@ -5542,11 +5634,32 @@ class EmployeeProfileEngine {
               await this.db.addMutation({
                 action: 'UPDATE_CELL',
                 sheetName: 'Expiring Certs',
+                tableKey: 'expiring_certs',
                 row: rowIdx,
                 col: colNotes,
                 header: headers[colNotes - 1] || 'Notes',
+                itemIdentifier: `${employeeName} | ${certType}`,
+                employeeName: employeeName,
+                certName: certType,
+                itemType: certType,
                 oldValue: oldNotes,
                 value: newNotes
+              });
+            }
+            if (didRenewDate && oldSms) {
+              await this.db.addMutation({
+                action: 'UPDATE_CELL',
+                sheetName: 'Expiring Certs',
+                tableKey: 'expiring_certs',
+                row: rowIdx,
+                col: colSms,
+                header: headers[colSms - 1] || 'SMS',
+                itemIdentifier: `${employeeName} | ${certType}`,
+                employeeName: employeeName,
+                certName: certType,
+                itemType: certType,
+                oldValue: oldSms,
+                value: ''
               });
             }
           }
@@ -5557,7 +5670,7 @@ class EmployeeProfileEngine {
           matchedRow['Days Until Expiration'] = daysLeft !== null ? String(daysLeft) : (isNonExp ? 'N/A' : '');
           matchedRow['Status'] = status;
           if (colNotes !== -1 && newNotes) matchedRow['Notes'] = newNotes;
-          matchedRow['SMS'] = '';
+          if (didRenewDate) matchedRow['SMS'] = '';
 
           // Also update rawGrid if present
           if (certsTable.rawGrid && rowIdx && certsTable.rawGrid[rowIdx - 1]) {
@@ -5566,7 +5679,7 @@ class EmployeeProfileEngine {
             if (colDays !== -1) certsTable.rawGrid[rowIdx - 1][colDays - 1] = daysLeft !== null ? String(daysLeft) : (isNonExp ? 'N/A' : '');
             certsTable.rawGrid[rowIdx - 1][colStat - 1] = status;
             if (colNotes !== -1 && newNotes) certsTable.rawGrid[rowIdx - 1][colNotes - 1] = newNotes;
-            if (colSms !== -1) certsTable.rawGrid[rowIdx - 1][colSms - 1] = '';
+            if (didRenewDate && colSms !== -1) certsTable.rawGrid[rowIdx - 1][colSms - 1] = '';
           }
         } else {
           const newCertRow = {
@@ -5717,7 +5830,7 @@ class EmployeeProfileEngine {
           certItem.daysLeft = daysLeft;
           certItem.status = status;
           certItem.notes = newNotes;
-          certItem.smsStatus = '';
+          if (didClearPrimarySms) certItem.smsStatus = '';
         }
 
         // Update career milestones in currentEmployeeData.employeeHistory

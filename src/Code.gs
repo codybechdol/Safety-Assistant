@@ -10378,7 +10378,28 @@ function sortExpiringCertsSheet(sheet) {
 
 
 
-    if (isNotified) {
+    var existingSmsVal = String(values[f][8] || '').trim();
+
+    var existingSmsLower = existingSmsVal.toLowerCase();
+
+    var hasDesktopSmsStatus = existingSmsVal !== '' &&
+      existingSmsLower.indexOf('send sms') === -1 &&
+      existingSmsLower !== 'no phone' &&
+      (existingSmsLower.indexOf('sent') !== -1 ||
+       existingSmsLower.indexOf('notified') !== -1 ||
+       existingSmsLower.indexOf('instruction') !== -1 ||
+       existingSmsLower.indexOf('registered') !== -1 ||
+       existingSmsLower.indexOf('enrolled') !== -1);
+
+
+
+    if (hasDesktopSmsStatus) {
+
+      smsValues.push([existingSmsVal]);
+
+      smsValidations.push([null]);
+
+    } else if (isNotified) {
 
       smsValues.push(["💬 Notified"]);
 

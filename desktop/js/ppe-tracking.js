@@ -743,6 +743,7 @@ class RubberPpeTrackingEngine {
           totalMissingSleeves: 0,
           totalMissingBoth: 0,
           totalFullyEquipped: 0,
+          totalStagedForDelivery: 0,
           totalExcluded: 0,
           totalSwapsExcluded: 0,
           totalAllPersonnel: 0,
@@ -879,12 +880,14 @@ class RubberPpeTrackingEngine {
 
     const NON_ASSIGNED_STATUSES = new Set([
       'on shelf', 'lost', 'destroyed', 'failed rubber', 'failed',
-      'retired', 'in testing', 'packed for testing', 'not repairable', 'reclaimed'
+      'retired', 'in testing', 'packed for testing', 'packed for delivery',
+      'ready for delivery', 'not repairable', 'reclaimed'
     ]);
 
     const NON_EMP_HOLDERS = new Set([
-      '', 'on shelf', 'shelf', 'in testing', 'packed for testing',
-      'lost', 'destroyed', 'failed', 'failed rubber', 'retired', 'unassigned', 'n/a', '—', '-'
+      '', 'on shelf', 'shelf', 'in testing', 'packed for testing', 'packed for delivery',
+      'ready for delivery', 'lost', 'destroyed', 'failed', 'failed rubber', 'retired',
+      'unassigned', 'n/a', '—', '-'
     ]);
 
     // Fast helper to find items assigned to employee
@@ -926,6 +929,57 @@ class RubberPpeTrackingEngine {
       return assigned;
     };
 
+    // Helper to find items staged Packed For Delivery / Ready For Delivery for this employee
+    const findPickedForDeliveryItems = (itemRows, empName, altNames = '') => {
+      const staged = [];
+      const altArr = String(altNames || '').split(',').map(s => s.trim()).filter(Boolean);
+
+      for (let i = 0; i < itemRows.length; i++) {
+        const it = itemRows[i];
+        const holderNorm = this.normalizeName(String(it['Assigned To'] || it['Holder'] || it['Employee'] || '').trim());
+        const statusLower = String(it['Status'] || '').trim().toLowerCase();
+        const isStaged = statusLower === 'ready for delivery' || statusLower === 'packed for delivery' ||
+          (holderNorm === 'packed for delivery' && !['on shelf', 'available', 'in stock', 'in testing', 'packed for testing', 'ready for test', 'lost', 'destroyed', 'retired'].includes(statusLower));
+        if (!isStaged) continue;
+
+        const pickedForRaw = String(it['Picked For'] || '').trim();
+        if (!pickedForRaw || /\breclaim\b/i.test(pickedForRaw)) continue;
+
+        // Strip trailing "Picked On YYYY-MM-DD" or date stamps to isolate the employee name
+        const pickedEmpClean = pickedForRaw
+          .replace(/\s+picked\s+on\s+.*$/i, '')
+          .replace(/\s*\([^)]*\)\s*/g, ' ')
+          .replace(/\s+\d{4}-\d{2}-\d{2}.*$/, '')
+          .replace(/\s+\d{1,2}\/\d{1,2}\/\d{2,4}.*$/, '')
+          .trim();
+        if (!pickedEmpClean) continue;
+
+        let isMatch = this.isNameMatch(pickedEmpClean, empName);
+        if (!isMatch && altArr.length > 0) {
+          isMatch = altArr.some(alt => this.isNameMatch(pickedEmpClean, alt));
+        }
+
+        if (isMatch) {
+          const pickedOnMatch = pickedForRaw.match(/picked\s+on\s+([0-9/-]+)/i);
+          staged.push({
+            itemNum: this.getItemIdentifier(it),
+            eslId: String(it['ESL ID'] || '').trim(),
+            size: String(it['Size'] || '—').trim(),
+            classVal: String(it['Class'] || '—').trim(),
+            status: String(it['Status'] || 'Ready For Delivery').trim(),
+            pickedFor: pickedForRaw,
+            pickedOn: pickedOnMatch ? pickedOnMatch[1].trim() : String(it['Date Assigned'] || '').trim(),
+            dateAssigned: String(it['Date Assigned'] || '—').trim(),
+            testDate: String(it['Test Date'] || '—').trim(),
+            location: String(it['Location'] || "Cody's Truck").trim(),
+            notes: String(it['Notes'] || '').trim(),
+            raw: it
+          });
+        }
+      }
+      return staged;
+    };
+
     const records = [];
     const locationSet = new Set();
 
@@ -935,6 +989,7 @@ class RubberPpeTrackingEngine {
     let totalMissingSleeves = 0;
     let totalMissingBoth = 0;
     let totalFullyEquipped = 0;
+    let totalStagedForDelivery = 0;
     let totalExcluded = 0;
     let totalSwapsExcluded = 0;
     let totalAp1_3 = 0;
@@ -998,20 +1053,28 @@ class RubberPpeTrackingEngine {
 
       if (locClean && locClean !== '—') locationSet.add(locClean);
 
-      // Correlate with inventory
+      // Correlate with inventory (active Assigned items + staged Packed For Delivery items)
       const assignedGloves = findAssignedItems(gloveRows, name, altNames);
       const assignedSleeves = findAssignedItems(sleeveRows, name, altNames);
+      const pickedGloves = findPickedForDeliveryItems(gloveRows, name, altNames);
+      const pickedSleeves = findPickedForDeliveryItems(sleeveRows, name, altNames);
 
       const hasGloves = assignedGloves.length > 0;
       const hasSleeves = assignedSleeves.length > 0;
+      const hasPickedGloves = pickedGloves.length > 0;
+      const hasPickedSleeves = pickedSleeves.length > 0;
+      const hasOrPickedGloves = hasGloves || hasPickedGloves;
+      const hasOrPickedSleeves = hasSleeves || hasPickedSleeves;
 
       // Excluded employees (non-electric crew discipline or manual crew-locked exclusion list)
       // are not flagged as missing rubber gloves or sleeves.
-      const missingGloves = !isExcluded && !hasGloves;
-      const missingSleeves = !isExcluded && classMeta.needsSleeves && !hasSleeves;
+      // Staged Packed For Delivery items satisfy the missing check while awaiting delivery.
+      const missingGloves = !isExcluded && !hasOrPickedGloves;
+      const missingSleeves = !isExcluded && classMeta.needsSleeves && !hasOrPickedSleeves;
 
       const isMissingBoth = missingGloves && missingSleeves;
       const isMissingAny = missingGloves || missingSleeves;
+      const isStagedForDelivery = !isExcluded && (hasPickedGloves || hasPickedSleeves);
       const isFullyEquipped = !isMissingAny;
 
       // Purchase Needs & Ordered status
@@ -1071,6 +1134,7 @@ class RubberPpeTrackingEngine {
         }
         if (isMissingBoth) totalMissingBoth++;
         if (isFullyEquipped) totalFullyEquipped++;
+        if (isStagedForDelivery) totalStagedForDelivery++;
       }
 
       records.push({
@@ -1087,8 +1151,13 @@ class RubberPpeTrackingEngine {
         crewLead,
         assignedGloves,
         assignedSleeves,
+        pickedGloves,
+        pickedSleeves,
         hasGloves,
         hasSleeves,
+        hasPickedGloves,
+        hasPickedSleeves,
+        isStagedForDelivery,
         missingGloves,
         missingSleeves,
         isMissingBoth,
@@ -1137,6 +1206,7 @@ class RubberPpeTrackingEngine {
         totalMissingSleeves,
         totalMissingBoth,
         totalFullyEquipped,
+        totalStagedForDelivery,
         totalExcluded,
         totalSwapsExcluded,
         totalAllPersonnel: records.length,
@@ -1312,6 +1382,7 @@ class RubberPpeTrackingEngine {
       if (this.currentFilter === 'missing_sleeves' && (!rec.missingSleeves || rec.isExcluded)) return false;
       if (this.currentFilter === 'missing_both' && (!rec.isMissingBoth || rec.isExcluded)) return false;
       if (this.currentFilter === 'fully_equipped' && (!rec.isFullyEquipped || rec.isExcluded)) return false;
+      if (this.currentFilter === 'staged_for_delivery' && (!rec.isStagedForDelivery || rec.isExcluded)) return false;
       if (this.currentFilter === 'excluded' && !rec.isExcluded) return false;
       if (this.currentFilter === 'in_purchase_needs' && (!rec.isMissingAny || (!rec.gloveInNeeds && !rec.sleeveInNeeds) || rec.isExcluded)) return false;
       if (this.currentFilter === 'needs_queue' && ((!rec.needsGlovesToPurchase && !rec.needsSleevesToPurchase) || rec.isExcluded)) return false;
@@ -1506,6 +1577,11 @@ class RubberPpeTrackingEngine {
                 ⏳ Needs Queuing (${summary.totalItemsToQueue})
               </button>
             ` : ''}
+            ${summary.totalStagedForDelivery > 0 ? `
+              <button class="filter-pill ${this.currentFilter === 'staged_for_delivery' ? 'active' : ''}" onclick="window.ppeTrackingEngine.setFilter('staged_for_delivery')" style="border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc;">
+                🚚 Picked For Delivery (${summary.totalStagedForDelivery})
+              </button>
+            ` : ''}
             <button class="filter-pill ${this.currentFilter === 'fully_equipped' ? 'active' : ''}" onclick="window.ppeTrackingEngine.setFilter('fully_equipped')">
               ✅ Equipped (${summary.totalFullyEquipped})
             </button>
@@ -1644,7 +1720,7 @@ class RubberPpeTrackingEngine {
 
     // Gloves column cell
     let glovesCell = '';
-    if (r.hasGloves) {
+    if (r.hasGloves || r.hasPickedGloves) {
       glovesCell = `
         <div style="display: flex; flex-direction: column; gap: 3px;">
           ${r.assignedGloves.map(g => `
@@ -1663,6 +1739,21 @@ class RubberPpeTrackingEngine {
               ${g.changeOutDate && g.changeOutDate !== '—' ? `
                 <span class="badge" style="background: rgba(255,255,255,0.06); color: #cbd5e1; font-size: 10px; padding: 1px 4px; border-radius: 3px;" title="Change-out due date">
                   📅 ${this.escapeHtml(g.changeOutDate)}
+                </span>
+              ` : ''}
+            </div>
+          `).join('')}
+          ${(r.pickedGloves || []).map(g => `
+            <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+              <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); font-weight: 700; font-size: 11px; padding: 1px 6px; border-radius: 4px;" title="${this.escapeHtml(g.pickedFor || 'Packed For Delivery')} · On ${this.escapeHtml(g.location || "Cody's Truck")}">
+                🚚 Picked For Delivery (#${this.escapeHtml(g.itemNum)})
+              </span>
+              <span style="font-size: 11px; color: #94a3b8;">
+                Sz ${this.escapeHtml(g.size)} · Cl ${this.escapeHtml(g.classVal)}
+              </span>
+              ${!this.isItemClassApprovedForLocation(g.classVal, this.getLocationRubberClassApproval(r.location)) ? `
+                <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px;" title="Location ${this.escapeHtml(r.location)} is approved for ${this.escapeHtml(this.getLocationRubberClassApproval(r.location))} only, but this glove is Class ${this.escapeHtml(g.classVal)}!">
+                  ⚠️ Unapproved Class
                 </span>
               ` : ''}
             </div>
@@ -1763,7 +1854,7 @@ class RubberPpeTrackingEngine {
 
     // Sleeves column cell
     let sleevesCell = '';
-    if (r.hasSleeves) {
+    if (r.hasSleeves || r.hasPickedSleeves) {
       sleevesCell = `
         <div style="display: flex; flex-direction: column; gap: 3px;">
           ${r.assignedSleeves.map(s => `
@@ -1782,6 +1873,21 @@ class RubberPpeTrackingEngine {
               ${s.changeOutDate && s.changeOutDate !== '—' ? `
                 <span class="badge" style="background: rgba(255,255,255,0.06); color: #cbd5e1; font-size: 10px; padding: 1px 4px; border-radius: 3px;" title="Change-out due date">
                   📅 ${this.escapeHtml(s.changeOutDate)}
+                </span>
+              ` : ''}
+            </div>
+          `).join('')}
+          ${(r.pickedSleeves || []).map(s => `
+            <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+              <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); font-weight: 700; font-size: 11px; padding: 1px 6px; border-radius: 4px;" title="${this.escapeHtml(s.pickedFor || 'Packed For Delivery')} · On ${this.escapeHtml(s.location || "Cody's Truck")}">
+                🚚 Picked For Delivery (#${this.escapeHtml(s.itemNum)})
+              </span>
+              <span style="font-size: 11px; color: #94a3b8;">
+                Sz ${this.escapeHtml(s.size)} · Cl ${this.escapeHtml(s.classVal)}
+              </span>
+              ${!this.isItemClassApprovedForLocation(s.classVal, this.getLocationRubberClassApproval(r.location)) ? `
+                <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px;" title="Location ${this.escapeHtml(r.location)} is approved for ${this.escapeHtml(this.getLocationRubberClassApproval(r.location))} only, but this sleeve is Class ${this.escapeHtml(s.classVal)}!">
+                  ⚠️ Unapproved Class
                 </span>
               ` : ''}
             </div>
@@ -1941,6 +2047,12 @@ class RubberPpeTrackingEngine {
       overallBadge = `
         <span class="badge" style="background: rgba(168, 85, 247, 0.2); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); font-weight: 700; font-size: 11px; padding: 3px 8px; border-radius: 4px;">
           🦾 Needs Sleeves
+        </span>
+      `;
+    } else if (r.isStagedForDelivery) {
+      overallBadge = `
+        <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); font-weight: 700; font-size: 11px; padding: 3px 8px; border-radius: 4px;" title="Staged Packed For Delivery on Cody's Truck — awaiting field delivery">
+          🚚 Picked For Delivery
         </span>
       `;
     } else {
@@ -2655,7 +2767,7 @@ class RubberPpeTrackingEngine {
 
     const itemLabel = itemType === 'gloves' ? 'Rubber Glove' : 'Rubber Sleeve';
     if (title) {
-      title.innerHTML = `<span>➕</span> Assign ${itemLabel} to <strong>${this.escapeHtml(empName)}</strong>`;
+      title.innerHTML = `<span>🚚</span> Pack / Assign ${itemLabel} for <strong>${this.escapeHtml(empName)}</strong>`;
     }
 
     this.renderQuickAssignContent(body);
@@ -2716,27 +2828,34 @@ class RubberPpeTrackingEngine {
     });
 
     container.innerHTML = `
-      <div style="display: flex; flex-direction: column; gap: 14px;">
-        <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 6px; padding: 10px 14px; font-size: 12.5px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-            <span>Assigning to: <strong style="color: #60a5fa;">${this.escapeHtml(empName)}</strong></span>
-            <span style="color: #475569;">•</span>
-            <span>Location: <strong style="color: #f1f5f9;">${this.escapeHtml(location)}</strong></span>
-            <span style="color: #475569;">•</span>
-            <span>Approval: ${this.getApprovalBadgeHtml(locApproval)}</span>
-            <span style="color: #475569;">•</span>
-            <span>Preferred Size: <strong style="color: #fbbf24;">${this.escapeHtml(preferredSize || 'Not specified')}</strong></span>
-          </div>
-          <div style="font-size: 11.5px; color: #94a3b8; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <div>
-              Approved On Shelf: <strong style="color: #34d399;">${approvedShelfItems.length}</strong>
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+        <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 6px; padding: 10px 14px; font-size: 12.5px; color: #cbd5e1; display: flex; flex-direction: column; gap: 6px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span>Employee: <strong style="color: #60a5fa;">${this.escapeHtml(empName)}</strong></span>
+              <span style="color: #475569;">•</span>
+              <span>Location: <strong style="color: #f1f5f9;">${this.escapeHtml(location)}</strong></span>
+              <span style="color: #475569;">•</span>
+              <span>Approval: ${this.getApprovalBadgeHtml(locApproval)}</span>
+              <span style="color: #475569;">•</span>
+              <span>Preferred Size: <strong style="color: #fbbf24;">${this.escapeHtml(preferredSize || 'Not specified')}</strong></span>
             </div>
-            ${unapprovedCount > 0 ? `
-              <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; color: ${showAll ? '#fbbf24' : '#94a3b8'}; background: rgba(0,0,0,0.25); padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08); user-select: none;" title="Toggle to display items on shelf with classes not approved for ${this.escapeHtml(location)}">
-                <input type="checkbox" id="chk-show-unapproved-ppe" ${showAll ? 'checked' : ''} onchange="window.ppeTrackingEngine.toggleShowUnapprovedClasses(this.checked)" style="cursor: pointer;">
-                <span>Show ${unapprovedCount} unapproved</span>
-              </label>
-            ` : ''}
+            <div style="font-size: 11.5px; color: #94a3b8; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <div>
+                Approved On Shelf: <strong style="color: #34d399;">${approvedShelfItems.length}</strong>
+              </div>
+              ${unapprovedCount > 0 ? `
+                <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; color: ${showAll ? '#fbbf24' : '#94a3b8'}; background: rgba(0,0,0,0.25); padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08); user-select: none;" title="Toggle to display items on shelf with classes not approved for ${this.escapeHtml(location)}">
+                  <input type="checkbox" id="chk-show-unapproved-ppe" ${showAll ? 'checked' : ''} onchange="window.ppeTrackingEngine.toggleShowUnapprovedClasses(this.checked)" style="cursor: pointer;">
+                  <span>Show ${unapprovedCount} unapproved</span>
+                </label>
+              ` : ''}
+            </div>
+          </div>
+          <div style="font-size: 11px; color: #94a3b8; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 6px;">
+            <strong style="color: #7dd3fc;">🚚 Pack for Delivery</strong> stages on Cody's Truck (<code>Packed For Delivery</code> + <code>Picked For</code>), adds to Swaps &amp; Trip Planner <em>Picked Swaps</em>, and logs today's Helena shop pick note.
+            <span style="margin: 0 5px; color: #475569;">|</span>
+            <strong style="color: #6ee7b7;">✅ Assign Now</strong> marks directly <code>Assigned</code> for in-person shop handoffs.
           </div>
         </div>
 
@@ -2813,21 +2932,36 @@ class RubberPpeTrackingEngine {
                       <td style="padding: 8px 10px; color: #94a3b8;">
                         ${this.escapeHtml(loc)}
                       </td>
-                      <td style="padding: 8px 10px; text-align: right;">
-                        ${isApproved ? `
-                          <button class="btn btn-xs btn-primary"
-                                  onclick="window.ppeTrackingEngine.executeQuickAssign('${this.escapeJs(itNum)}', '${this.escapeJs(sheetKey)}')"
-                                  style="font-size: 11px; padding: 3px 10px; font-weight: 700;">
-                            Assign to ${this.escapeHtml(empName.split(' ')[0])}
-                          </button>
-                        ` : `
-                          <button class="btn btn-xs"
-                                  onclick="window.ppeTrackingEngine.executeQuickAssign('${this.escapeJs(itNum)}', '${this.escapeJs(sheetKey)}')"
-                                  style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; font-size: 10px; padding: 3px 8px; font-weight: 700; cursor: pointer;"
-                                  title="Warning: Class ${classVal} is not approved for ${this.escapeHtml(location)}">
-                            ⚠️ Override & Assign
-                          </button>
-                        `}
+                      <td style="padding: 8px 10px; text-align: right; white-space: nowrap;">
+                        <div style="display: inline-flex; align-items: center; gap: 5px; justify-content: flex-end;">
+                          ${isApproved ? `
+                            <button class="btn btn-xs btn-primary"
+                                    onclick="window.ppeTrackingEngine.executePackForDelivery('${this.escapeJs(itNum)}', '${this.escapeJs(sheetKey)}')"
+                                    style="font-size: 11px; padding: 3px 9px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;"
+                                    title="Stage Packed For Delivery on Cody's Truck for ${this.escapeHtml(empName)}, add to Swaps & Trip Planner Picked Swaps, and log Helena shop note">
+                              <span>🚚</span> Pack for ${this.escapeHtml(empName.split(' ')[0])}
+                            </button>
+                            <button class="btn btn-xs"
+                                    onclick="window.ppeTrackingEngine.executeQuickAssign('${this.escapeJs(itNum)}', '${this.escapeJs(sheetKey)}')"
+                                    style="background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.4); color: #6ee7b7; font-size: 10.5px; padding: 3px 8px; font-weight: 700; border-radius: 4px; cursor: pointer;"
+                                    title="Assign immediately to ${this.escapeHtml(empName)} (in-person shop handoff)">
+                              ✅ Assign Now
+                            </button>
+                          ` : `
+                            <button class="btn btn-xs"
+                                    onclick="window.ppeTrackingEngine.executePackForDelivery('${this.escapeJs(itNum)}', '${this.escapeJs(sheetKey)}')"
+                                    style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; font-size: 10px; padding: 3px 8px; font-weight: 700; cursor: pointer;"
+                                    title="Warning: Class ${classVal} is not approved for ${this.escapeHtml(location)}. Override and pack for delivery.">
+                              ⚠️ Override & Pack
+                            </button>
+                            <button class="btn btn-xs"
+                                    onclick="window.ppeTrackingEngine.executeQuickAssign('${this.escapeJs(itNum)}', '${this.escapeJs(sheetKey)}')"
+                                    style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.35); color: #fda4af; font-size: 10px; padding: 3px 7px; font-weight: 600; cursor: pointer;"
+                                    title="Warning: Class ${classVal} is not approved for ${this.escapeHtml(location)}. Override and assign immediately.">
+                              ✅ Assign Now
+                            </button>
+                          `}
+                        </div>
                       </td>
                     </tr>
                   `;
@@ -2841,9 +2975,323 @@ class RubberPpeTrackingEngine {
   }
 
   /**
-   * Executes the item assignment to the employee
+   * Keeps table.rawGrid synchronized with in-memory targetRow updates so spreadsheet views stay consistent.
+   */
+  _syncInventoryRowToRawGrid(table, targetRow) {
+    if (!table || !targetRow || !Array.isArray(table.rawGrid) || !Array.isArray(table.headers)) return;
+    const gridIdx = targetRow._rowIdx ? (targetRow._rowIdx - 1) : (table.rows ? (table.rows.indexOf(targetRow) + 1) : -1);
+    if (gridIdx <= 0 || gridIdx >= table.rawGrid.length) return;
+    const gridRow = table.rawGrid[gridIdx];
+    if (!Array.isArray(gridRow)) return;
+    table.headers.forEach((h, cIdx) => {
+      if (targetRow[h] !== undefined) {
+        gridRow[cIdx] = targetRow[h];
+      }
+    });
+  }
+
+  /**
+   * Stages an on-shelf glove or sleeve as Packed For Delivery for an employee:
+   * - Updates inventory row: Assigned To = Packed For Delivery, Status = Ready For Delivery,
+   *   Location = Cody's Truck, Date Assigned = today, Picked For = "<Employee> Picked On YYYY-MM-DD"
+   * - Adds a New Assignment row (blank Current Item #) to Glove Swaps / Sleeve Swaps so it appears
+   *   on the Swaps page and in Trip Planner -> Picked Swaps
+   * - Logs a completed Helena shop task on today's Trip Planner calendar board & Daily Accomplishments
+   */
+  async executePackForDelivery(itemIdentifier, sheetKey) {
+    if (window.currentRoleMode === 'view_only') return;
+    if (!this.activeAssignTarget) return;
+    const { empName, location } = this.activeAssignTarget;
+
+    const snap = this.db.getSnapshot();
+    const table = snap?.tables?.[sheetKey];
+    if (!table || !table.rows) return;
+
+    const targetRow = table.rows.find(r => this.getItemIdentifier(r) === itemIdentifier);
+    if (!targetRow) {
+      alert(`⚠️ Item #${itemIdentifier} could not be located in ${sheetKey} table.`);
+      return;
+    }
+
+    const destLoc = location || 'Helena';
+
+    // Safety check against employee destination location rubber class approval
+    const locApproval = this.getLocationRubberClassApproval(destLoc);
+    const itemClass = targetRow['Class'];
+    if (!this.isItemClassApprovedForLocation(itemClass, locApproval)) {
+      const confirmMsg = `⚠️ LOCATION COMPLIANCE WARNING:\n\n` +
+        `Location "${destLoc}" is approved for ${locApproval} rubber PPE.\n` +
+        `Item #${itemIdentifier} is Class ${itemClass}.\n\n` +
+        `Packing this item for ${empName} violates location rubber PPE approval standards.\n\n` +
+        `Do you want to override and pack for delivery anyway?`;
+      if (!confirm(confirmMsg)) {
+        return;
+      }
+    }
+
+    // Format local today's date (avoid UTC day shift)
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const todayFormatted = `${mm}/${dd}/${yyyy}`;
+    const todayIso = `${yyyy}-${mm}-${dd}`;
+
+    // Determine column names
+    const headers = table.headers || Object.keys(targetRow);
+    const assignedCol = headers.find(h => /^(assigned\s*to|holder|assigned)$/i.test(h)) || 'Assigned To';
+    const statusCol = headers.find(h => /^status$/i.test(h)) || 'Status';
+    const locCol = headers.find(h => /^location$/i.test(h)) || 'Location';
+    const dateAssignedCol = headers.find(h => /^(date\s*assigned|date)$/i.test(h)) || 'Date Assigned';
+    const chgOutCol = headers.find(h => /^(change\s*out\s*date|changeout\s*date)$/i.test(h)) || 'Change Out Date';
+    const pickedCol = headers.find(h => /^picked\s*for$/i.test(h)) || 'Picked For';
+    const testDateCol = headers.find(h => /^test\s*date$/i.test(h)) || 'Test Date';
+
+    const pickedForStamp = `${empName} Picked On ${todayIso}`;
+
+    // Apply Packed For Delivery staging updates (Notes column intentionally untouched)
+    targetRow[assignedCol] = 'Packed For Delivery';
+    targetRow[statusCol] = 'Ready For Delivery';
+    targetRow[locCol] = "Cody's Truck";
+    targetRow[dateAssignedCol] = todayFormatted;
+    if (pickedCol) targetRow[pickedCol] = pickedForStamp;
+
+    // Calculate Change Out Date for Packed For Delivery
+    const testDateVal = testDateCol ? (targetRow[testDateCol] || '') : '';
+    if (window.inventoryManager && typeof window.inventoryManager.calculateChangeOutDate === 'function') {
+      const calc = window.inventoryManager.calculateChangeOutDate(
+        todayFormatted || testDateVal,
+        "Cody's Truck",
+        'Packed For Delivery',
+        sheetKey,
+        { testDate: testDateVal }
+      );
+      if (calc && calc !== 'N/A' && chgOutCol) {
+        targetRow[chgOutCol] = calc;
+      }
+    }
+
+    this._syncInventoryRowToRawGrid(table, targetRow);
+
+    // Queue synchronization mutations for Google Sheets
+    const mutateFn = (typeof this.db.queueMutation === 'function')
+      ? this.db.queueMutation.bind(this.db)
+      : (typeof this.db.addMutation === 'function' ? this.db.addMutation.bind(this.db) : null);
+
+    if (mutateFn) {
+      const actualRowIdx = targetRow._rowIdx || (table.rows.indexOf(targetRow) + 2);
+      const getColNum = (hName) => (headers.indexOf(hName) + 1);
+      const sheetName = table.name || (sheetKey === 'gloves' ? 'Gloves' : 'Sleeves');
+
+      const queueCol = async (colName, val) => {
+        const colNum = getColNum(colName);
+        if (colNum <= 0) return;
+        await mutateFn({
+          action: 'UPDATE_CELL',
+          type: 'UPDATE_CELL',
+          sheet: sheetName,
+          sheetName: sheetName,
+          tableKey: sheetKey,
+          row: actualRowIdx,
+          col: colNum,
+          header: colName,
+          itemIdentifier: itemIdentifier,
+          value: val
+        });
+      };
+
+      await queueCol(assignedCol, 'Packed For Delivery');
+      await queueCol(statusCol, 'Ready For Delivery');
+      await queueCol(locCol, "Cody's Truck");
+      await queueCol(dateAssignedCol, todayFormatted);
+      if (pickedCol) await queueCol(pickedCol, pickedForStamp);
+      if (chgOutCol && targetRow[chgOutCol]) {
+        await queueCol(chgOutCol, targetRow[chgOutCol]);
+      }
+    }
+
+    // Record item history event
+    if (typeof this.db.recordItemHistoryEvent === 'function') {
+      try {
+        await this.db.recordItemHistoryEvent(table.name || sheetKey, targetRow, `Packed For Delivery (${empName})`);
+      } catch (e) {
+        console.warn('History recording note:', e);
+      }
+    }
+
+    // Persist snapshot
+    if (typeof this.db.persistSnapshot === 'function') {
+      await this.db.persistSnapshot(snap);
+    }
+
+    // Add New Assignment row (blank Current Item #) to Glove Swaps / Sleeve Swaps & Trip Planner Picked Swaps
+    const swapKey = sheetKey === 'gloves' ? 'glove_swaps' : 'sleeve_swaps';
+    try {
+      if (window.swapEngine && typeof window.swapEngine.upsertNewAssignmentSwapRow === 'function') {
+        await window.swapEngine.upsertNewAssignmentSwapRow(swapKey, {
+          empName,
+          itemNum: itemIdentifier,
+          itemClass: targetRow['Class'],
+          size: targetRow['Size'] || '',
+          invItemData: targetRow
+        });
+      } else if (typeof this.db.saveManualPick === 'function') {
+        this.db.saveManualPick(swapKey, empName, '', itemIdentifier, 'Ready For Delivery 🚚', true);
+      }
+    } catch (swapErr) {
+      console.warn('Swap sheet staging note:', swapErr);
+    }
+
+    // Record completed Helena shop pick note on today's Trip Planner calendar board & Daily Accomplishments
+    try {
+      await this.recordPickedForDeliveryToTripPlanner({
+        empName,
+        sheetKey,
+        itemIdentifier,
+        dateKey: todayIso,
+        empDestLoc: destLoc,
+        targetRow
+      });
+    } catch (err) {
+      console.warn('Trip planner pick recording note:', err);
+    }
+
+    this.closeQuickAssignModal();
+
+    // Re-render modal and update toolbar badge
+    this.compileAuditData();
+    const modalBody = document.getElementById('rubber-ppe-modal-body');
+    if (modalBody) this.renderModalContent(modalBody);
+    this.updateToolbarBadge();
+
+    // Refresh Trip Planner Picked Swaps & Calendar board
+    if (window.tripPlanner) {
+      if (typeof window.tripPlanner.renderPickedSwapsList === 'function') {
+        window.tripPlanner.renderPickedSwapsList();
+      }
+      if (typeof window.tripPlanner.renderPlanner === 'function') {
+        window.tripPlanner.renderPlanner();
+      }
+    }
+
+    // Refresh active sheet view (Inventory or Swaps)
+    if (window.sheetNavigator) {
+      if (typeof window.sheetNavigator.renderActiveView === 'function') {
+        window.sheetNavigator.renderActiveView();
+      } else if (typeof window.sheetNavigator.renderCurrentSheet === 'function') {
+        window.sheetNavigator.renderCurrentSheet();
+      }
+    }
+  }
+
+  /**
+   * Records a picked/packed PPE item as a completed Helena shop task on today's Trip Planner
+   * calendar board so it appears on the calendar and generates a Daily Accomplishments line.
+   */
+  async recordPickedForDeliveryToTripPlanner({ empName, sheetKey, itemIdentifier, dateKey, empDestLoc, targetRow }) {
+    if (!empName || !sheetKey || !itemIdentifier) return;
+
+    if (!dateKey) {
+      const today = new Date();
+      dateKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    }
+
+    const snap = (this.db && typeof this.db.getSnapshot === 'function')
+      ? this.db.getSnapshot()
+      : (window.localDB ? window.localDB.getSnapshot() : null);
+    const empTable = snap?.tables?.employees;
+    let empJob = '';
+    let destCity = empDestLoc || 'Helena';
+    if (empTable && empTable.rows) {
+      const empRow = empTable.rows.find(r => this.isNameMatch(String(r['Employee Name'] || r['Name'] || '').trim(), empName));
+      if (empRow) {
+        empJob = String(empRow['Job Number'] || empRow['Job #'] || '').trim();
+        if (!empDestLoc && empRow['Location']) destCity = String(empRow['Location']).trim();
+      }
+    }
+
+    const isGlove = sheetKey === 'gloves';
+    const itemSingular = isGlove ? 'Rubber Glove' : 'Rubber Sleeve';
+    const size = targetRow ? String(targetRow['Size'] || '').trim() : '';
+    const classVal = targetRow ? String(targetRow['Class'] || '').trim() : '';
+    const eslId = targetRow ? String(targetRow['ESL ID'] || '').trim() : '';
+
+    let tasks = [];
+    if (window.tripPlanner && typeof window.tripPlanner.loadManualTasks === 'function') {
+      tasks = window.tripPlanner.loadManualTasks() || [];
+    } else if (this.db && typeof this.db.getManualTasks === 'function') {
+      tasks = this.db.getManualTasks() || [];
+    }
+
+    const nowIso = new Date().toISOString();
+    const specs = [];
+    if (size) specs.push(`Size ${size}`);
+    if (classVal) specs.push(`Class ${classVal}`);
+    if (eslId && eslId !== '—') specs.push(`ESL: ${eslId}`);
+    const specStr = specs.length > 0 ? ` (${specs.join(', ')})` : '';
+    const crewSuffix = empJob ? ` on Crew ${empJob}` : '';
+    const locSuffix = destCity ? ` (${destCity})` : '';
+
+    const noteText = `Picked ${itemSingular} #${itemIdentifier}${specStr} for delivery to ${empName}${crewSuffix}${locSuffix}. (Recorded from Rubber PPE Tracker)`;
+
+    const newTask = {
+      id: 'mt_ppe_pick_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      taskCategory: 'office_task',
+      isPersonal: false,
+      title: `Picked ${itemSingular}: ${empName} (#${itemIdentifier})`,
+      certType: '',
+      crewIds: empJob ? [empJob] : [],
+      crewId: empJob,
+      assignedEmployees: [empName],
+      employee: empName,
+      instructor: 'Cody Bechdol (Self)',
+      assignedTo: 'Myself',
+      dateKey: dateKey,
+      date: dateKey,
+      location: 'Helena',
+      time: '',
+      priority: 'Normal',
+      notes: noteText,
+      status: 'Complete',
+      createdAt: nowIso,
+      completedAt: nowIso
+    };
+    tasks.push(newTask);
+
+    if (this.db && typeof this.db.saveManualTasks === 'function') {
+      await this.db.saveManualTasks(tasks);
+    }
+
+    if (window.tripPlanner) {
+      window.tripPlanner.manualTasks = tasks;
+      if (typeof window.tripPlanner.renderPlanner === 'function') {
+        window.tripPlanner.renderPlanner();
+      }
+      if (typeof window.tripPlanner.renderPickedSwapsList === 'function') {
+        window.tripPlanner.renderPickedSwapsList();
+      }
+      if (typeof window.tripPlanner.notifyAccomplishmentsModal === 'function') {
+        window.tripPlanner.notifyAccomplishmentsModal();
+      }
+    }
+
+    if (window.timeBreakdownEngine) {
+      const tbModal = document.getElementById('time-breakdown-modal');
+      if (tbModal && tbModal.style.display !== 'none' && typeof window.timeBreakdownEngine.renderModal === 'function') {
+        window.timeBreakdownEngine.renderModal();
+      }
+    }
+
+    if (typeof window.showToast === 'function') {
+      window.showToast(`🚚 Packed ${itemSingular} #${itemIdentifier} for ${empName} — added to Swaps, Picked Swaps, Calendar & Accomplishments!`, 'success');
+    }
+  }
+
+  /**
+   * Executes immediate item assignment to the employee (for in-person shop handoffs)
    */
   async executeQuickAssign(itemIdentifier, sheetKey) {
+    if (window.currentRoleMode === 'view_only') return;
     if (!this.activeAssignTarget) return;
     const { empName, location } = this.activeAssignTarget;
 
@@ -2918,18 +3366,38 @@ class RubberPpeTrackingEngine {
       }
     }
 
+    this._syncInventoryRowToRawGrid(table, targetRow);
+
     // Queue synchronization mutations
     if (typeof this.db.queueMutation === 'function') {
-      const actualRowIdx = targetRow._rowIdx || 2;
+      const actualRowIdx = targetRow._rowIdx || (table.rows.indexOf(targetRow) + 2);
       const getColNum = (hName) => (headers.indexOf(hName) + 1);
+      const sheetName = table.name || (sheetKey === 'gloves' ? 'Gloves' : 'Sleeves');
 
-      await this.db.queueMutation({ type: 'UPDATE_CELL', sheet: table.name || sheetKey, row: actualRowIdx, col: getColNum(assignedCol), value: empName });
-      await this.db.queueMutation({ type: 'UPDATE_CELL', sheet: table.name || sheetKey, row: actualRowIdx, col: getColNum(statusCol), value: 'Assigned' });
-      await this.db.queueMutation({ type: 'UPDATE_CELL', sheet: table.name || sheetKey, row: actualRowIdx, col: getColNum(locCol), value: chosenLoc });
-      await this.db.queueMutation({ type: 'UPDATE_CELL', sheet: table.name || sheetKey, row: actualRowIdx, col: getColNum(dateAssignedCol), value: chosenDate });
-      if (pickedCol) await this.db.queueMutation({ type: 'UPDATE_CELL', sheet: table.name || sheetKey, row: actualRowIdx, col: getColNum(pickedCol), value: '' });
+      const queueCol = async (colName, val) => {
+        const colNum = getColNum(colName);
+        if (colNum <= 0) return;
+        await this.db.queueMutation({
+          type: 'UPDATE_CELL',
+          action: 'UPDATE_CELL',
+          sheet: sheetName,
+          sheetName: sheetName,
+          tableKey: sheetKey,
+          row: actualRowIdx,
+          col: colNum,
+          header: colName,
+          itemIdentifier: itemIdentifier,
+          value: val
+        });
+      };
+
+      await queueCol(assignedCol, empName);
+      await queueCol(statusCol, 'Assigned');
+      await queueCol(locCol, chosenLoc);
+      await queueCol(dateAssignedCol, chosenDate);
+      if (pickedCol) await queueCol(pickedCol, '');
       if (chgOutCol && targetRow[chgOutCol]) {
-        await this.db.queueMutation({ type: 'UPDATE_CELL', sheet: table.name || sheetKey, row: actualRowIdx, col: getColNum(chgOutCol), value: targetRow[chgOutCol] });
+        await queueCol(chgOutCol, targetRow[chgOutCol]);
       }
     }
 
@@ -3135,14 +3603,21 @@ class RubberPpeTrackingEngine {
 
     records.forEach(r => {
       const isExcl = r.isExcluded ? 'Yes' : 'No';
-      const gloveStatus = r.hasGloves ? 'Assigned' : 'Missing';
-      const gloveItems = r.assignedGloves.map(g => `#${g.itemNum} (${g.size})`).join('; ') || 'None';
+      const gloveStatus = r.hasGloves ? 'Assigned' : (r.hasPickedGloves ? 'Picked For Delivery' : 'Missing');
+      const gloveItems = [
+        ...r.assignedGloves.map(g => `#${g.itemNum} (${g.size})`),
+        ...(r.pickedGloves || []).map(g => `#${g.itemNum} (${g.size} - Picked For Delivery)`)
+      ].join('; ') || 'None';
 
       let sleeveStatus = 'Missing';
       if (!r.classMeta.needsSleeves) sleeveStatus = 'Not Required (AP 1-3)';
       else if (r.hasSleeves) sleeveStatus = 'Assigned';
+      else if (r.hasPickedSleeves) sleeveStatus = 'Picked For Delivery';
 
-      const sleeveItems = r.assignedSleeves.map(s => `#${s.itemNum} (${s.size})`).join('; ') || (r.classMeta.needsSleeves ? 'None' : 'N/A');
+      const sleeveItems = [
+        ...r.assignedSleeves.map(s => `#${s.itemNum} (${s.size})`),
+        ...(r.pickedSleeves || []).map(s => `#${s.itemNum} (${s.size} - Picked For Delivery)`)
+      ].join('; ') || (r.classMeta.needsSleeves ? 'None' : 'N/A');
 
       let inNeedsStr = 'No';
       if (r.gloveInNeeds && r.sleeveInNeeds) inNeedsStr = 'Yes (Gloves & Sleeves)';
@@ -3154,6 +3629,7 @@ class RubberPpeTrackingEngine {
       else if (r.isMissingBoth) overall = 'Missing Both Gloves & Sleeves';
       else if (r.missingGloves) overall = 'Missing Gloves';
       else if (r.missingSleeves) overall = 'Missing Sleeves';
+      else if (r.isStagedForDelivery) overall = 'Picked For Delivery';
 
       const row = [
         `"${String(r.name).replace(/"/g, '""')}"`,

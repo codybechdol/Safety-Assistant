@@ -1451,6 +1451,54 @@ class SheetNavigator {
   }
 
   /**
+   * Helper: Returns true specifically for Crane Certification (excludes Crane Evaluation).
+   */
+  _isCraneCert(certType) {
+    if (window.smsDialogEngine && typeof window.smsDialogEngine.isCraneCertType === 'function') {
+      return window.smsDialogEngine.isCraneCertType(certType);
+    }
+    const ct = String(certType || '').toLowerCase().trim();
+    return ct.includes('crane') && !ct.includes('eval');
+  }
+
+  /**
+   * Helper: Parses an Expiring Certs SMS column string into independent SMS notification
+   * and Crane Class enrollment statuses.
+   */
+  _parseCertSms(rawVal) {
+    if (window.smsDialogEngine && typeof window.smsDialogEngine.parseCertSmsStatus === 'function') {
+      return window.smsDialogEngine.parseCertSmsStatus(rawVal);
+    }
+    const raw = String(rawVal || '').trim();
+    const res = {
+      raw,
+      hasSmsNotif: false,
+      smsKind: null,
+      smsDate: '',
+      smsSegment: '',
+      isEnrolled: false,
+      enrolledDate: '',
+      enrolledSegment: ''
+    };
+    if (!raw) return res;
+    raw.split('|').map(s => s.trim()).filter(Boolean).forEach(seg => {
+      const low = seg.toLowerCase();
+      if (low.includes('send sms') || low === 'no phone') return;
+      if (low.includes('enrolled')) {
+        res.isEnrolled = true;
+        res.enrolledSegment = seg;
+        res.enrolledDate = seg.replace(/^(?:crane\s*)?(?:class\s*)?enrolled\s*:?\s*/i, '').trim();
+      } else if (low.includes('sent') || low.includes('notified') || low.includes('instruction') || low.includes('registered')) {
+        res.hasSmsNotif = true;
+        res.smsSegment = seg;
+        res.smsKind = (low.includes('instruction') || low.includes('registered')) ? 'instructions' : (low.includes('notified') ? 'notified' : 'sent');
+        res.smsDate = seg.replace(/^instructions?\s*sent\s*:?\s*/i, '').replace(/^sent\s*:?\s*/i, '').replace(/^notified\s*:?\s*/i, '').replace(/^registered\s*:?\s*/i, '').replace(/^sms\s*:?\s*/i, '').trim();
+      }
+    });
+    return res;
+  }
+
+  /**
    * Renders the interactive Employee Cards View for Expiring Certifications.
    * Groups rows per employee, highlights actionable deadlines, and provides quick photo/SMS/edit actions.
    */
@@ -1537,9 +1585,15 @@ class SheetNavigator {
       emp.warningCount = 0;
       emp.missingCount = 0;
       emp.okCount = 0;
+      emp.craneEnrolledCount = 0;
       emp.minDays = 999999;
 
       emp.certs.forEach(c => {
+        if (this._isCraneCert(c.itemType)) {
+          const smsInfo = this._parseCertSms((c.row && c.row['SMS']) || c.smsVal || '');
+          if (smsInfo.isEnrolled) emp.craneEnrolledCount++;
+        }
+
         if (c.daysNum !== null) {
           if (c.daysNum < emp.minDays) emp.minDays = c.daysNum;
         }
@@ -1569,6 +1623,7 @@ class SheetNavigator {
     const hasCriticalCount = employeeCards.filter(e => e.criticalCount > 0).length;
     const hasWarningCount = employeeCards.filter(e => e.warningCount > 0).length;
     const hasMissingCount = employeeCards.filter(e => e.missingCount > 0).length;
+    const hasCraneEnrolledCount = employeeCards.filter(e => e.craneEnrolledCount > 0).length;
     const allValidCount = employeeCards.filter(e => e.expiredCount === 0 && e.criticalCount === 0 && e.warningCount === 0 && e.missingCount === 0).length;
 
     // Filter by filter chip
@@ -1578,6 +1633,7 @@ class SheetNavigator {
     else if (curFilter === 'critical') filtered = filtered.filter(e => e.criticalCount > 0);
     else if (curFilter === 'warning') filtered = filtered.filter(e => e.warningCount > 0);
     else if (curFilter === 'missing') filtered = filtered.filter(e => e.missingCount > 0);
+    else if (curFilter === 'crane_enrolled') filtered = filtered.filter(e => e.craneEnrolledCount > 0);
     else if (curFilter === 'uptodate') filtered = filtered.filter(e => e.expiredCount === 0 && e.criticalCount === 0 && e.warningCount === 0 && e.missingCount === 0);
 
     // Filter by live search term
@@ -1643,6 +1699,11 @@ class SheetNavigator {
             ${hasMissingCount > 0 ? `
               <div class="cards-filter-chip ${curFilter === 'missing' ? 'active' : ''}" style="color: #fca5a5;" onclick="window.sheetNavigator.setCertsCardFilter('missing')">
                 ❌ Missing (${hasMissingCount})
+              </div>
+            ` : ''}
+            ${(hasCraneEnrolledCount > 0 || curFilter === 'crane_enrolled') ? `
+              <div class="cards-filter-chip ${curFilter === 'crane_enrolled' ? 'active' : ''}" style="color: #38bdf8;" onclick="window.sheetNavigator.setCertsCardFilter('crane_enrolled')">
+                🏗️ Crane Enrolled (${hasCraneEnrolledCount})
               </div>
             ` : ''}
             <div class="cards-filter-chip ${curFilter === 'uptodate' ? 'active' : ''}" style="color: #4ade80;" onclick="window.sheetNavigator.setCertsCardFilter('uptodate')">
@@ -1744,9 +1805,21 @@ class SheetNavigator {
                 ${(() => {
                   const notifCount = emp.certs.filter(c => {
                     const s = String((c.row && c.row['SMS']) || c.smsVal || '').trim();
-                    return s && !s.toLowerCase().includes('send sms') && (s.includes('Sent') || s.includes('Notified') || s.includes('Instruction') || s.includes('Registered'));
+                    return this._parseCertSms(s).hasSmsNotif;
                   }).length;
-                  return notifCount > 0 ? `<span class="badge" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 4px;">✅ ${notifCount} Notified</span>` : '';
+                  const enrolledCount = emp.certs.filter(c => {
+                    if (!this._isCraneCert(c.itemType)) return false;
+                    const s = String((c.row && c.row['SMS']) || c.smsVal || '').trim();
+                    return this._parseCertSms(s).isEnrolled;
+                  }).length;
+                  let badges = '';
+                  if (notifCount > 0) {
+                    badges += `<span class="badge" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 4px;">✅ ${notifCount} Notified</span>`;
+                  }
+                  if (enrolledCount > 0) {
+                    badges += `<span class="badge" style="background: rgba(14, 165, 233, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 4px;">🏗️ Class Enrolled</span>`;
+                  }
+                  return badges;
                 })()}
               </div>
             </div>
@@ -1816,31 +1889,27 @@ class SheetNavigator {
 
             const ctLower = cert.itemType.toLowerCase();
             const isClassCert = ctLower.includes('cpr') || ctLower.includes('1st aid') || ctLower.includes('first aid');
+            const isCraneCert = this._isCraneCert(cert.itemType);
+            const isReadOnly = window.currentRoleMode === 'view_only';
 
-            // Detect SMS notification status
+            // Detect SMS notification and Crane Class enrollment statuses independently
             const smsRaw = String((cert.row && cert.row['SMS']) || cert.smsVal || '').trim();
-            const hasSmsNotif = smsRaw && !smsRaw.toLowerCase().includes('send sms') &&
-              (smsRaw.includes('Sent') || smsRaw.includes('Notified') || smsRaw.includes('Instruction') || smsRaw.includes('Registered'));
-
-            let smsDateStr = '';
-            let isInstructionsSent = false;
-            let isNotifiedOnly = false;
-            if (hasSmsNotif) {
-              isInstructionsSent = smsRaw.toLowerCase().includes('instruction') || smsRaw.toLowerCase().includes('registered');
-              isNotifiedOnly = smsRaw.toLowerCase().includes('notified');
-              smsDateStr = smsRaw.replace(/^instructions?\s*sent\s*:?\s*/i, '')
-                                 .replace(/^sent\s*/i, '')
-                                 .replace(/^notified\s*:?\s*/i, '')
-                                 .replace(/^registered\s*:?\s*/i, '')
-                                 .replace(/^sms\s*:?\s*/i, '')
-                                 .trim();
-            }
+            const smsInfo = this._parseCertSms(smsRaw);
+            const hasSmsNotif = smsInfo.hasSmsNotif;
+            const smsDateStr = smsInfo.smsDate;
+            const isInstructionsSent = smsInfo.smsKind === 'instructions';
+            const isNotifiedOnly = smsInfo.smsKind === 'notified';
+            const isCraneEnrolled = isCraneCert && smsInfo.isEnrolled;
+            const enrolledDateStr = smsInfo.enrolledDate;
 
             const notifBadgeIcon = isInstructionsSent ? '📋' : (isNotifiedOnly ? '✅' : '📱');
             const notifBadgeText = isInstructionsSent ? 'Instructions' : (isNotifiedOnly ? 'Notified' : 'SMS Sent');
             let dateLabelWithNotif = dateLabel;
             if (hasSmsNotif) {
               dateLabelWithNotif += ` • ${notifBadgeIcon} ${notifBadgeText}${smsDateStr ? ` ${smsDateStr}` : ''}`;
+            }
+            if (isCraneEnrolled) {
+              dateLabelWithNotif += ` • 🏗️ Class Enrolled${enrolledDateStr ? ` ${enrolledDateStr}` : ''}`;
             }
 
             return `
@@ -1851,9 +1920,15 @@ class SheetNavigator {
                       ${this.escapeHtml(cert.itemType)}
                     </span>
                     ${hasSmsNotif ? `
-                      <span class="badge" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;" title="Notification logged: ${this.escapeHtml(smsRaw)}">
+                      <span class="badge" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;" title="Notification logged: ${this.escapeHtml(smsInfo.smsSegment || smsRaw)}">
                         <span>${notifBadgeIcon}</span>
                         <span>${notifBadgeText}${smsDateStr ? ` ${this.escapeHtml(smsDateStr)}` : ''}</span>
+                      </span>
+                    ` : ''}
+                    ${isCraneEnrolled ? `
+                      <span class="badge" style="background: rgba(14, 165, 233, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;" title="Employee confirmed enrolled in Crane Class${enrolledDateStr ? ` (${this.escapeHtml(enrolledDateStr)})` : ''}">
+                        <span>🏗️</span>
+                        <span>Class Enrolled${enrolledDateStr ? ` ${this.escapeHtml(enrolledDateStr)}` : ''}</span>
                       </span>
                     ` : ''}
                   </div>
@@ -1862,7 +1937,7 @@ class SheetNavigator {
                   </div>
                 </div>
 
-                <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end;">
                   ${proofBtnHtml}
                   <button class="btn btn-secondary" style="padding: 1px 5px; font-size: 10px; color: #60a5fa; border-color: rgba(96, 165, 250, 0.35); background: rgba(96, 165, 250, 0.08); cursor: pointer;" onclick="window.sheetNavigator.openCertEditModal(${cert.sheetRowIdx})" title="Edit certification dates">✏️</button>
                   ${hasSmsNotif ? `
@@ -1872,6 +1947,15 @@ class SheetNavigator {
                   ` : `
                     <button class="btn btn-secondary" style="padding: 1px 5px; font-size: 10px; color: #fbbf24; border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); cursor: pointer;" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(emp.name)}', '${this.escapeJs(cert.itemType)}', '${this.escapeJs(cert.expDate || '')}', ${cert.sheetRowIdx}, 9);}" title="Send renewal SMS / Mark Notified">💬</button>
                   `}
+                  ${isCraneCert && !isReadOnly ? (isCraneEnrolled ? `
+                    <button class="btn btn-secondary" style="padding: 1px 6px; font-size: 10px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.55); background: rgba(14, 165, 233, 0.18); cursor: pointer; font-weight: 800; display: inline-flex; align-items: center; gap: 3px;" onclick="if(window.smsDialogEngine){window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(emp.name)}', '${this.escapeJs(cert.itemType)}', ${cert.sheetRowIdx});}" title="Enrolled in Crane Class${enrolledDateStr ? ` on ${this.escapeHtml(enrolledDateStr)}` : ''} — click to unmark">
+                      ☑️ Enrolled
+                    </button>
+                  ` : `
+                    <button class="btn btn-secondary" style="padding: 1px 6px; font-size: 10px; color: ${hasSmsNotif ? '#7dd3fc' : '#94a3b8'}; border-color: ${hasSmsNotif ? 'rgba(56, 189, 248, 0.45)' : 'rgba(148, 163, 184, 0.3)'}; background: ${hasSmsNotif ? 'rgba(14, 165, 233, 0.1)' : 'rgba(148, 163, 184, 0.05)'}; cursor: pointer; font-weight: ${hasSmsNotif ? '700' : '600'}; display: inline-flex; align-items: center; gap: 3px;" onclick="if(window.smsDialogEngine){window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(emp.name)}', '${this.escapeJs(cert.itemType)}', ${cert.sheetRowIdx});}" title="Mark ${this.escapeHtml(emp.name)} as enrolled in Crane Class">
+                      ☐ Enrolled
+                    </button>
+                  `) : ''}
                   ${isClassCert ? `
                     <button class="btn btn-secondary" style="padding: 1px 5px; font-size: 10px; color: #34d399; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); cursor: pointer;" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(emp.name)}', '${this.escapeJs(cert.itemType)}', '${this.escapeJs(cert.expDate || '')}', ${cert.sheetRowIdx}, 9);}" title="Send CPR class registration instructions">📅 Class</button>
                   ` : ''}
@@ -3197,9 +3281,22 @@ class SheetNavigator {
           const isGoodB = (statB && statB !== 'no date set' && statB !== 'missing');
           if (isGoodA && !isGoodB) return -1;
           if (!isGoodA && isGoodB) return 1;
+          const smsA = this._parseCertSms(a['SMS']);
+          const smsB = this._parseCertSms(b['SMS']);
+          const scoreA = (smsA.hasSmsNotif ? 1 : 0) + (smsA.isEnrolled ? 2 : 0);
+          const scoreB = (smsB.hasSmsNotif ? 1 : 0) + (smsB.isEnrolled ? 2 : 0);
+          if (scoreA !== scoreB) return scoreB - scoreA;
           return 0;
         });
-        cleanRows.push(group[0]);
+        const kept = group[0];
+        if (!String(kept['SMS'] || '').trim()) {
+          const donor = group.slice(1).find(r => {
+            const p = this._parseCertSms(r['SMS']);
+            return p.hasSmsNotif || p.isEnrolled;
+          });
+          if (donor) kept['SMS'] = donor['SMS'];
+        }
+        cleanRows.push(kept);
       }
     });
 
@@ -13942,6 +14039,10 @@ class SheetNavigator {
       if (this.filterCertStatus && this.filterCertStatus !== 'all') {
         const targetStat = this.filterCertStatus.toUpperCase().trim();
         rows = rows.filter(r => {
+          if (targetStat === 'CRANE_ENROLLED') {
+            const cType = String(r['Item Type'] || r['Cert Type'] || r['Type'] || '').trim();
+            return this._isCraneCert(cType) && this._parseCertSms(r['SMS']).isEnrolled;
+          }
           const stat = String(r['Status'] || '').toUpperCase().trim();
           if (targetStat === 'EXPIRED') return stat === 'EXPIRED';
           if (targetStat === 'CRITICAL') return stat === 'CRITICAL';
@@ -14397,6 +14498,10 @@ class SheetNavigator {
         const s = String(r['Status'] || '').toUpperCase();
         return s === 'MISSING' || s === 'NEED COPY' || !r['Expiration Date'];
       }).length;
+      const craneEnrolledAll = allRows.filter(r => {
+        const cType = String(r['Item Type'] || r['Cert Type'] || r['Type'] || '').trim();
+        return this._isCraneCert(cType) && this._parseCertSms(r['SMS']).isEnrolled;
+      }).length;
 
       // Extract unique list of employees, cert types, and locations for interactive selectors
       const empSet = new Set();
@@ -14479,6 +14584,15 @@ class SheetNavigator {
                 <div style="font-size: 12px; font-weight: 800; color: #cbd5e1;">${missAll}</div>
               </div>
             </div>
+            ${craneEnrolledAll > 0 ? `
+              <div style="background: var(--bg-primary); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 6px; padding: 4px 8px; display: flex; align-items: center; gap: 6px; cursor: pointer;" onclick="window.sheetNavigator.setCertStatusFilter('CRANE_ENROLLED')" title="Click to show Crane Certs confirmed enrolled in Crane Class">
+                <span style="font-size: 13px;">🏗️</span>
+                <div>
+                  <div style="font-size: 9px; text-transform: uppercase; color: #38bdf8; font-weight: 700;">Crane Enrolled</div>
+                  <div style="font-size: 12px; font-weight: 800; color: #38bdf8;">${craneEnrolledAll}</div>
+                </div>
+              </div>
+            ` : ''}
             <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
               <button class="btn btn-primary" style="font-size: 11px; padding: 4px 10px; background: linear-gradient(135deg, #06b6d4 0%, #0284c7 100%); border: none; font-weight: 700; box-shadow: 0 2px 8px rgba(6,182,212,0.3); display: flex; align-items: center; gap: 5px; cursor: pointer; border-radius: 4px;" onclick="window.sheetNavigator.openCertEmailScannerModal()" title="Scan Gmail inbox and sent mail for cert renewal photos sent from employees">
                 <span>📧</span> Scan Gmail for Certs
@@ -14525,6 +14639,7 @@ class SheetNavigator {
                 <option value="CRITICAL" ${this.filterCertStatus === 'CRITICAL' ? 'selected' : ''}>🟠 Critical (&lt;30d)</option>
                 <option value="EXPIRED" ${this.filterCertStatus === 'EXPIRED' ? 'selected' : ''}>🔴 Expired</option>
                 <option value="MISSING" ${this.filterCertStatus === 'MISSING' ? 'selected' : ''}>❌ Missing</option>
+                <option value="CRANE_ENROLLED" ${this.filterCertStatus === 'CRANE_ENROLLED' ? 'selected' : ''}>🏗️ Crane Class Enrolled${craneEnrolledAll > 0 ? ` (${craneEnrolledAll})` : ''}</option>
               </select>
             </div>
 
@@ -14989,46 +15104,80 @@ class SheetNavigator {
             const expDate = String(row['Expiration Date'] || row['Expiration'] || '').trim();
             const ctLower = certType.toLowerCase();
             const isClassCert = ctLower.includes('cpr') || ctLower.includes('1st aid') || ctLower.includes('first aid');
+            const isCraneCert = this._isCraneCert(certType);
+            const isReadOnly = window.currentRoleMode === 'view_only';
 
-            const hasNotif = vStr.includes('Sent') || vStr.includes('Notified') || vStr.includes('Instruction') || vStr.includes('Registered');
+            const smsInfo = this._parseCertSms(vStr);
+            const hasNotif = smsInfo.hasSmsNotif;
+            const isCraneEnrolled = isCraneCert && smsInfo.isEnrolled;
 
+            let smsControlsHtml = '';
             if (hasNotif) {
-              const isInstructionsSent = vStr.toLowerCase().includes('instruction') || vStr.toLowerCase().includes('registered');
-              const displayDate = vStr.replace(/^instructions?\s*sent\s*:?\s*/i, '')
-                                      .replace(/^sent\s*/i, '')
-                                      .replace(/^notified\s*:?\s*/i, '')
-                                      .replace(/^registered\s*:?\s*/i, '')
-                                      .trim();
-              const badgeLabel = isInstructionsSent ? '📋 Instructions' : '✅ Notified';
+              const isInstructionsSent = smsInfo.smsKind === 'instructions';
+              const isNotifiedOnly = smsInfo.smsKind === 'notified';
+              const displayDate = smsInfo.smsDate;
+              const badgeLabel = isInstructionsSent ? '📋 Instructions' : (isNotifiedOnly ? '✅ Notified' : '📱 SMS Sent');
               const badgeBg = isInstructionsSent ? 'rgba(5, 150, 105, 0.2)' : 'rgba(16, 185, 129, 0.2)';
               const badgeColor = isInstructionsSent ? '#34d399' : '#4ade80';
               const badgeBorder = isInstructionsSent ? 'rgba(5, 150, 105, 0.4)' : 'rgba(16, 185, 129, 0.4)';
 
-              customCellHtml = `
-                <div style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;">
-                  <span class="badge" style="background: ${badgeBg}; color: ${badgeColor}; border: 1px solid ${badgeBorder}; font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;" title="Notification logged (${this.escapeHtml(vStr)})">
-                    ${badgeLabel}${displayDate ? `: ${this.escapeHtml(displayDate)}` : ''}
-                  </span>
+              smsControlsHtml = `
+                <span class="badge" style="background: ${badgeBg}; color: ${badgeColor}; border: 1px solid ${badgeBorder}; font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;" title="Notification logged (${this.escapeHtml(smsInfo.smsSegment || vStr)})">
+                  ${badgeLabel}${displayDate ? `: ${this.escapeHtml(displayDate)}` : ''}
+                </span>
+                ${!isReadOnly ? `
                   <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #93c5fd; border-color: rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.15); cursor: pointer; border-radius: 4px;" title="Resend initial SMS notification to ${this.escapeHtml(rowEmp)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', '${this.escapeJs(expDate)}', ${sheetRowIdx}, ${colIdx + 1});}">
                     💬 Resend
                   </button>
-                  ${isClassCert ? `
-                    <button class="btn btn-primary" style="font-size: 11px; padding: 2px 7px; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: 1px solid #059669; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);" title="Send class instructions and registration details to ${this.escapeHtml(rowEmp)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', '${this.escapeJs(expDate)}', ${sheetRowIdx}, ${colIdx + 1});}">
-                      📅 Class Instructions
-                    </button>
-                  ` : ''}
-                </div>
+                ` : ''}
+                ${isClassCert && !isReadOnly ? `
+                  <button class="btn btn-primary" style="font-size: 11px; padding: 2px 7px; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: 1px solid #059669; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);" title="Send class instructions and registration details to ${this.escapeHtml(rowEmp)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', '${this.escapeJs(expDate)}', ${sheetRowIdx}, ${colIdx + 1});}">
+                    📅 Class Instructions
+                  </button>
+                ` : ''}
               `;
             } else {
-              customCellHtml = `
-                <div style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;">
+              smsControlsHtml = `
+                ${!isReadOnly ? `
                   <button class="btn btn-primary" style="font-size: 11px; padding: 2px 8px; background-color: #f59e0b; border: 1px solid #d97706; color: #fff; font-weight: 700; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);" title="Send SMS reminder to ${this.escapeHtml(rowEmp)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openCertSms('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', '${this.escapeJs(expDate)}', ${sheetRowIdx}, ${colIdx + 1});}">💬 Send SMS</button>
-                  ${isClassCert ? `
-                    <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #34d399; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.15); cursor: pointer; border-radius: 4px;" title="Send class instructions directly to ${this.escapeHtml(rowEmp)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', '${this.escapeJs(expDate)}', ${sheetRowIdx}, ${colIdx + 1});}">📅 Class Instructions</button>
-                  ` : ''}
-                </div>
+                ` : (!isCraneEnrolled ? `<span style="color: var(--text-muted); font-size: 11px;">—</span>` : '')}
+                ${isClassCert && !isReadOnly ? `
+                  <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 7px; display: inline-flex; align-items: center; gap: 4px; color: #34d399; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.15); cursor: pointer; border-radius: 4px;" title="Send class instructions directly to ${this.escapeHtml(rowEmp)}" onclick="if(window.smsDialogEngine){window.smsDialogEngine.openClassInstructionsSms('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', '${this.escapeJs(expDate)}', ${sheetRowIdx}, ${colIdx + 1});}">📅 Class Instructions</button>
+                ` : ''}
               `;
             }
+
+            let craneEnrollHtml = '';
+            if (isCraneCert) {
+              if (isReadOnly) {
+                if (isCraneEnrolled) {
+                  craneEnrollHtml = `
+                    <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5); font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+                      🏗️ Class Enrolled${smsInfo.enrolledDate ? `: ${this.escapeHtml(smsInfo.enrolledDate)}` : ''}
+                    </span>
+                  `;
+                }
+              } else if (isCraneEnrolled) {
+                craneEnrollHtml = `
+                  <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.55); background: rgba(14, 165, 233, 0.2); cursor: pointer; border-radius: 4px; font-weight: 800;" title="Confirmed enrolled in Crane Class${smsInfo.enrolledDate ? ` on ${this.escapeHtml(smsInfo.enrolledDate)}` : ''} — click to unmark" onclick="if(window.smsDialogEngine){window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', ${sheetRowIdx});}">
+                    ☑️ Class Enrolled${smsInfo.enrolledDate ? `: ${this.escapeHtml(smsInfo.enrolledDate)}` : ''}
+                  </button>
+                `;
+              } else {
+                craneEnrollHtml = `
+                  <button class="btn btn-secondary" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px; color: ${hasNotif ? '#7dd3fc' : '#94a3b8'}; border-color: ${hasNotif ? 'rgba(56, 189, 248, 0.45)' : 'rgba(148, 163, 184, 0.35)'}; background: ${hasNotif ? 'rgba(14, 165, 233, 0.12)' : 'rgba(148, 163, 184, 0.08)'}; cursor: pointer; border-radius: 4px; font-weight: ${hasNotif ? '700' : '600'};" title="Mark ${this.escapeHtml(rowEmp)} as enrolled in Crane Class" onclick="if(window.smsDialogEngine){window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(rowEmp)}', '${this.escapeJs(certType)}', ${sheetRowIdx});}">
+                    ☐ Class Enrolled
+                  </button>
+                `;
+              }
+            }
+
+            customCellHtml = `
+              <div style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;">
+                ${smsControlsHtml}
+                ${craneEnrollHtml}
+              </div>
+            `;
           }
         }
 
@@ -18562,13 +18711,22 @@ class SheetNavigator {
     const priorJob = tableRow['Job Number'] || tableRow['Job #'] || 'N/A';
     const hireDate = tableRow['Hire Date'] || '';
 
+    const jobCol = (empTable?.headers && empTable.headers.includes('Job #') && !empTable.headers.includes('Job Number'))
+      ? 'Job #'
+      : 'Job Number';
+    const secCol = (empTable?.headers && empTable.headers.includes('Secondary Job #') && !empTable.headers.includes('Secondary Job Number'))
+      ? 'Secondary Job #'
+      : 'Secondary Job Number';
+
     // 1. Update In-Memory Row for Employees
     tableRow['Location'] = 'Previous Employee';
     tableRow['Last Day'] = lastDay;
     tableRow['Last Day Reason'] = reason;
-    if (tableRow['Status'] !== undefined) {
-      tableRow['Status'] = 'Previous Employee';
-    }
+    tableRow[jobCol] = '';
+    if (jobCol !== 'Job Number') tableRow['Job Number'] = '';
+    tableRow[secCol] = '';
+    if (secCol !== 'Secondary Job Number') tableRow['Secondary Job Number'] = '';
+    tableRow['Status'] = 'Previous Employee';
 
     // 2. Sync to Employees rawGrid
     if (empTable && empTable.rawGrid && actualRowIdx > 0 && empTable.rawGrid[actualRowIdx - 1]) {
@@ -18578,15 +18736,19 @@ class SheetNavigator {
       const ldIdx = headers.findIndex(h => h.toLowerCase() === 'last day');
       const ldrIdx = headers.findIndex(h => h.toLowerCase() === 'last day reason');
       const statIdx = headers.findIndex(h => h.toLowerCase() === 'status');
+      const jobIdx = headers.findIndex(h => h.toLowerCase() === 'job number' || h.toLowerCase() === 'job #');
+      const secIdx = headers.findIndex(h => h.toLowerCase() === secCol.toLowerCase());
 
       if (locIdx !== -1) gRow[locIdx] = 'Previous Employee';
       if (ldIdx !== -1) gRow[ldIdx] = lastDay;
       if (ldrIdx !== -1) gRow[ldrIdx] = reason;
       if (statIdx !== -1) gRow[statIdx] = 'Previous Employee';
+      if (jobIdx !== -1) gRow[jobIdx] = '';
+      if (secIdx !== -1) gRow[secIdx] = '';
     }
 
     // 3. Append to Employee History
-    const eventType = (reason === 'Quit' || reason === 'Resigned') ? 'Quit' : 'Terminated';
+    const eventType = (reason === 'Quit' || reason === 'Resigned') ? 'Quit' : (reason === 'Layoff' ? 'Layoff' : 'Terminated');
     const historyNotes = `Departed (${reason}) · Prior Location: ${priorLocation}, Prior Crew: ${priorJob}.${notes ? ' ' + notes : ''}`.trim();
 
     const histRow = {
@@ -18643,7 +18805,9 @@ class SheetNavigator {
         'Location': 'Previous Employee',
         'Last Day': lastDay,
         'Last Day Reason': reason,
-        'Status': 'Previous Employee'
+        'Status': 'Previous Employee',
+        [jobCol]: '',
+        [secCol]: ''
       }
     });
 
@@ -18661,9 +18825,17 @@ class SheetNavigator {
       await this.db.persistSnapshot(this.db.snapshot);
     }
 
-    // 7. Rebuild Employee Resolver Index
+    // 7. Rebuild Employee Resolver Index & purge from Crew Planning draft weeks
     if (window.employeeResolver && typeof window.employeeResolver.rebuildIndex === 'function') {
       window.employeeResolver.rebuildIndex();
+    }
+    if (window.crewPlanningEngine) {
+      if (typeof window.crewPlanningEngine.invalidateEmpLookupCache === 'function') {
+        window.crewPlanningEngine.invalidateEmpLookupCache();
+      }
+      if (typeof window.crewPlanningEngine.purgeDepartedAcrossAllDraftPlans === 'function') {
+        window.crewPlanningEngine.purgeDepartedAcrossAllDraftPlans();
+      }
     }
 
     // 8. Close Employee Profile modal if open
@@ -18674,8 +18846,10 @@ class SheetNavigator {
     // 9. Re-render Current Sheet
     this.renderCurrentSheet();
 
-    // 10. Re-render Previous Employees Workspace if active
-    if (window.previousEmployeesWorkspace && typeof window.previousEmployeesWorkspace.renderWorkspace === 'function') {
+    // 10. Re-render Previous Employees Workspace
+    if (window.previousEmployeesEngine && typeof window.previousEmployeesEngine.renderWorkspace === 'function') {
+      window.previousEmployeesEngine.renderWorkspace({ forceFull: true });
+    } else if (window.previousEmployeesWorkspace && typeof window.previousEmployeesWorkspace.renderWorkspace === 'function') {
       window.previousEmployeesWorkspace.renderWorkspace();
     }
 

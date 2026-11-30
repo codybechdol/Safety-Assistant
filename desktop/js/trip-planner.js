@@ -1873,6 +1873,7 @@ class TripPlannerApp {
   renderScheduledSwapCardHtml(s, dateKey) {
     const isGlove = (s.type || '').toLowerCase() === 'glove';
     const isReclaim = !!s.isReclaim;
+    const isNewAssignment = !isReclaim && (!s.currentItem || s.currentItem === '—' || s.currentItem === '-') && !!(s.pickItem && s.pickItem !== '—' && s.pickItem !== '-');
     const loc = s.location || '';
     const isDone = !!s.isCompleted;
     const officeInfo = this.getSwapOfficeTaskInfo(s, dateKey);
@@ -1899,7 +1900,7 @@ class TripPlannerApp {
               <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #cbd5e1; margin-top: 4px; flex-wrap: wrap; gap: 4px;">
                 <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
                   <span class="badge" style="background: ${isReclaim ? 'rgba(245, 158, 11, 0.18)' : (isGlove ? 'rgba(59, 130, 246, 0.18)' : 'rgba(168, 85, 247, 0.18)')}; color: ${isReclaim ? '#fbbf24' : (isGlove ? '#93c5fd' : '#d8b4fe')}; border: 1px solid ${isReclaim ? 'rgba(245, 158, 11, 0.35)' : (isGlove ? 'rgba(59, 130, 246, 0.35)' : 'rgba(168, 85, 247, 0.35)')}; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px;">
-                    ${isReclaim ? '📦 Reclaim ' : ''}${isGlove ? '🧤 Glove' : '🧤 Sleeve'}${s.itemClass ? ` (CL ${this.escapeHtml(s.itemClass)})` : ''}
+                    ${isReclaim ? '📦 Reclaim ' : (isNewAssignment ? '🆕 New ' : '')}${isGlove ? '🧤 Glove' : '🧤 Sleeve'}${s.itemClass ? ` (CL ${this.escapeHtml(s.itemClass)})` : ''}
                   </span>
                   ${!isDone ? this.formatDaysLeftBadge(s.daysLeft, s.changeOutDate, isReclaim) : ''}
                   ${isDone ? `
@@ -1917,6 +1918,10 @@ class TripPlannerApp {
                     Reclaim: <strong style="color: #fca5a5;">#${this.escapeHtml(s.currentItem || '—')}</strong>
                     &nbsp;➔&nbsp;
                     <strong style="color: #fbbf24;">Helena 🏢</strong>
+                  `) : (isNewAssignment ? (isDone ? `
+                    New Assignment ➔ Assigned: <strong style="color: #4ade80;">#${this.escapeHtml(s.pickItem || '—')}</strong>
+                  ` : `
+                    New ➔ Pick: <strong style="color: #4ade80;">#${this.escapeHtml(s.pickItem || '—')}</strong>
                   `) : (isDone ? `
                     Returned: <strong style="color: #94a3b8; text-decoration: line-through;">${this.escapeHtml(s.currentItem || '—')}</strong>
                     &nbsp;➔&nbsp;
@@ -1925,7 +1930,7 @@ class TripPlannerApp {
                     Current: <strong style="color: #fca5a5;">${this.escapeHtml(s.currentItem || '—')}</strong>
                     &nbsp;➔&nbsp;
                     Pick: <strong style="color: #4ade80;">${this.escapeHtml(s.pickItem || '—')}</strong>
-                  `)}
+                  `))}
                   ${s.size ? `<span style="color: #94a3b8; font-size: 9.5px;"> (${this.escapeHtml(s.size)})</span>` : ''}
                 </span>
               </div>
@@ -5763,8 +5768,9 @@ class TripPlannerApp {
     const oldDateAssigned = oldRow ? String(oldRow['Date Assigned'] || '—').trim() : '—';
     const oldStatus = oldRow ? String(oldRow['Status'] || 'Assigned').trim() : 'Assigned';
 
-    // Check if item is a Previous Employee Reclaim
+    // Check if item is a Previous Employee Reclaim or a New Assignment (no old item to return)
     const isReclaim = !!(target && (target.isReclaim || target.daysLeft === 'PREV EMP' || String(target.daysLeft || '').includes('PREV') || String(target.status || '').toLowerCase().includes('return to shelf') || !pickItemNum || pickItemNum === '—' || pickItemNum === '-'));
+    const isNewAssignment = !isReclaim && (!oldItemNum || oldItemNum === '—' || oldItemNum === '-') && !!(pickItemNum && pickItemNum !== '—' && pickItemNum !== '-');
 
     // Also check if old item in inventory is already transferred to Cody's Truck / Ready For Test (for replacement swaps only)
     if (!isAlreadyCompleted && oldRow && !isReclaim) {
@@ -5809,8 +5815,8 @@ class TripPlannerApp {
     }
 
     // Update Header
-    if (iconEl) iconEl.textContent = isReclaim ? '📦' : itemIcon;
-    if (titleEl) titleEl.textContent = isReclaim ? `${itemLabel} Reclaim & Warehouse Return` : `${itemLabel} Swap Details & Completion`;
+    if (iconEl) iconEl.textContent = isReclaim ? '📦' : (isNewAssignment ? '🆕' : itemIcon);
+    if (titleEl) titleEl.textContent = isReclaim ? `${itemLabel} Reclaim & Warehouse Return` : (isNewAssignment ? `${itemLabel} New Assignment & Delivery` : `${itemLabel} Swap Details & Completion`);
 
     // Render Body
     bodyEl.innerHTML = `
@@ -5847,52 +5853,73 @@ class TripPlannerApp {
       <!-- Side-by-Side Equipment Cards (Old vs New / Warehouse Return) -->
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
         
-        <!-- Left: Current Issued Equipment (Returning) -->
-        <div style="background: var(--bg-primary); border: 1px solid var(--border-color); border-top: 4px solid #ef4444; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 10px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-size: 16px;">🔄</span>
-              <span style="font-weight: 800; font-size: 13px; color: #fca5a5;">${isReclaim ? `Reclaim ${itemLabel} (Returning)` : `Current ${itemLabel} (Returning)`}</span>
-            </div>
-            <span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10.5px; font-weight: 700; padding: 2px 6px;">
-              ${isReclaim ? 'Return to Shelf' : oldStatus}
-            </span>
-          </div>
-
-          <div style="display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="color: var(--text-secondary);">Item #:</span>
-              <strong style="font-family: monospace; font-size: 13px; color: #f87171;">${this.escapeHtml(oldItemNum || '—')}</strong>
-            </div>
-            ${oldEsl && oldEsl !== '—' ? `
-              <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="color: var(--text-secondary);">ESL ID:</span>
-                <span style="font-family: monospace; color: #cbd5e1;">${this.escapeHtml(oldEsl)}</span>
+        <!-- Left: Current Issued Equipment (Returning) OR New Assignment Info -->
+        ${isNewAssignment ? `
+          <div style="background: var(--bg-primary); border: 1px solid var(--border-color); border-top: 4px solid #38bdf8; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="font-size: 16px;">🆕</span>
+                <span style="font-weight: 800; font-size: 13px; color: #7dd3fc;">New ${itemLabel} Assignment</span>
               </div>
-            ` : ''}
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="color: var(--text-secondary);">Size / Class:</span>
-              <span style="font-weight: 600; color: #f8fafc;">${this.escapeHtml(oldSize)} ${oldClass !== '—' ? `• Class ${this.escapeHtml(oldClass)}` : ''}</span>
+              <span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10.5px; font-weight: 700; padding: 2px 6px;">
+                No Return Item
+              </span>
             </div>
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="color: var(--text-secondary);">Last Test Date:</span>
-              <span style="color: #cbd5e1;">${this.escapeHtml(oldTestDate)}</span>
+            <div style="font-size: 12px; color: #cbd5e1; line-height: 1.55;">
+              This is an initial / new <strong>${this.escapeHtml(itemLabel)}</strong> delivery for <strong>${this.escapeHtml(empName)}</strong>. There is no currently assigned ${this.escapeHtml(itemLabel.toLowerCase())} to collect or return for retest.
             </div>
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="color: var(--text-secondary);">Date Assigned:</span>
-              <span style="color: #cbd5e1;">${this.escapeHtml(oldDateAssigned)}</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="color: var(--text-secondary);">${isReclaim ? 'Status / Days:' : 'Change Out Due:'}</span>
-              <strong style="color: ${isReclaim ? '#fbbf24' : (swDaysLeft.includes('EXP') || swDaysLeft.includes('OVERDUE') ? '#ef4444' : '#f59e0b')};">${isReclaim ? 'PREV EMP (Return to Shelf)' : `${this.escapeHtml(swDueDate)} ${swDaysLeft ? `(${this.escapeHtml(swDaysLeft)})` : ''}`}</strong>
+            <div style="margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--border-color); font-size: 11px; color: #94a3b8; display: flex; align-items: center; gap: 6px;">
+              <span>🚚 Staging:</span>
+              <strong style="color: #7dd3fc;">Cody's Truck ➔ Direct Field Delivery</strong>
             </div>
           </div>
+        ` : `
+          <div style="background: var(--bg-primary); border: 1px solid var(--border-color); border-top: 4px solid #ef4444; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="font-size: 16px;">🔄</span>
+                <span style="font-weight: 800; font-size: 13px; color: #fca5a5;">${isReclaim ? `Reclaim ${itemLabel} (Returning)` : `Current ${itemLabel} (Returning)`}</span>
+              </div>
+              <span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10.5px; font-weight: 700; padding: 2px 6px;">
+                ${isReclaim ? 'Return to Shelf' : oldStatus}
+              </span>
+            </div>
 
-          <div style="margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--border-color); font-size: 11px; color: #94a3b8; display: flex; align-items: center; gap: 6px;">
-            <span>📦 Destination:</span>
-            <strong style="color: #fca5a5;">Cody's Truck ➔ Warehouse Retest</strong>
+            <div style="display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-secondary);">Item #:</span>
+                <strong style="font-family: monospace; font-size: 13px; color: #f87171;">${this.escapeHtml(oldItemNum || '—')}</strong>
+              </div>
+              ${oldEsl && oldEsl !== '—' ? `
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="color: var(--text-secondary);">ESL ID:</span>
+                  <span style="font-family: monospace; color: #cbd5e1;">${this.escapeHtml(oldEsl)}</span>
+                </div>
+              ` : ''}
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-secondary);">Size / Class:</span>
+                <span style="font-weight: 600; color: #f8fafc;">${this.escapeHtml(oldSize)} ${oldClass !== '—' ? `• Class ${this.escapeHtml(oldClass)}` : ''}</span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-secondary);">Last Test Date:</span>
+                <span style="color: #cbd5e1;">${this.escapeHtml(oldTestDate)}</span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-secondary);">Date Assigned:</span>
+                <span style="color: #cbd5e1;">${this.escapeHtml(oldDateAssigned)}</span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-secondary);">${isReclaim ? 'Status / Days:' : 'Change Out Due:'}</span>
+                <strong style="color: ${isReclaim ? '#fbbf24' : (swDaysLeft.includes('EXP') || swDaysLeft.includes('OVERDUE') ? '#ef4444' : '#f59e0b')};">${isReclaim ? 'PREV EMP (Return to Shelf)' : `${this.escapeHtml(swDueDate)} ${swDaysLeft ? `(${this.escapeHtml(swDaysLeft)})` : ''}`}</strong>
+              </div>
+            </div>
+
+            <div style="margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--border-color); font-size: 11px; color: #94a3b8; display: flex; align-items: center; gap: 6px;">
+              <span>📦 Destination:</span>
+              <strong style="color: #fca5a5;">Cody's Truck ➔ Warehouse Retest</strong>
+            </div>
           </div>
-        </div>
+        `}
 
         ${isReclaim ? `
           <!-- Right: Warehouse Return Destination (For Reclaims) -->
@@ -5937,7 +5964,7 @@ class TripPlannerApp {
             <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
               <div style="display: flex; align-items: center; gap: 6px;">
                 <span style="font-size: 16px;">✨</span>
-                <span style="font-weight: 800; font-size: 13px; color: #86efac;">New Replacement ${itemLabel}</span>
+                <span style="font-weight: 800; font-size: 13px; color: #86efac;">${isNewAssignment ? `New ${itemLabel} (Issuing)` : `New Replacement ${itemLabel}`}</span>
               </div>
               <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 10.5px; font-weight: 700; padding: 2px 6px;">
                 ${pickItemNum ? newStatus : '⚠️ Not Picked Yet'}
@@ -5988,10 +6015,10 @@ class TripPlannerApp {
           <div>
             <h4 style="margin: 0; font-size: 13.5px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 6px;">
               <span>${isReclaim ? '📦' : '✅'}</span>
-              <span>${isReclaim ? (isAlreadyCompleted ? 'Equipment Reclaimed & Returned' : 'Reclaim PPE & Return to Warehouse') : (isAlreadyCompleted ? 'Swap Completed & Delivered' : 'Complete Swap & Deliver Equipment')}</span>
+              <span>${isReclaim ? (isAlreadyCompleted ? 'Equipment Reclaimed & Returned' : 'Reclaim PPE & Return to Warehouse') : (isNewAssignment ? (isAlreadyCompleted ? 'Equipment Delivered & Assigned' : 'Complete Delivery & Assign Equipment') : (isAlreadyCompleted ? 'Swap Completed & Delivered' : 'Complete Swap & Deliver Equipment'))}</span>
             </h4>
             <p style="margin: 2px 0 0 0; font-size: 11.5px; color: var(--text-secondary);">
-              ${isReclaim ? (isAlreadyCompleted ? `Reclaimed${(dateChangedVal || oldDateAssigned || (target && target.completedDate)) ? ` on ${this.escapeHtml(dateChangedVal || oldDateAssigned || target.completedDate)}` : ''}. Item transferred to Cody's Truck (Ready For Test).` : `Entering a date marks the item Delivered ✅, transfers item #${oldItemNum || ''} to Cody's Truck (Ready For Test), and clears the former employee's active assignment.`) : (isAlreadyCompleted ? `Delivered${(dateChangedVal || oldDateAssigned || (target && target.completedDate)) ? ` on ${this.escapeHtml(dateChangedVal || oldDateAssigned || target.completedDate)}` : ''}. Old item sent to Cody's Truck; new item assigned to employee.` : `Entering a date marks the swap Delivered ✅, reassigns old item ${oldItemNum || ''} to Cody's Truck (Ready For Test), and assigns ${pickItemNum || ''} to ${empName}.`)}
+              ${isReclaim ? (isAlreadyCompleted ? `Reclaimed${(dateChangedVal || oldDateAssigned || (target && target.completedDate)) ? ` on ${this.escapeHtml(dateChangedVal || oldDateAssigned || target.completedDate)}` : ''}. Item transferred to Cody's Truck (Ready For Test).` : `Entering a date marks the item Delivered ✅, transfers item #${oldItemNum || ''} to Cody's Truck (Ready For Test), and clears the former employee's active assignment.`) : (isNewAssignment ? (isAlreadyCompleted ? `Delivered${(dateChangedVal || (target && target.completedDate)) ? ` on ${this.escapeHtml(dateChangedVal || target.completedDate)}` : ''}. Item #${pickItemNum || ''} assigned to ${empName}.` : `Entering a date marks the delivery Delivered ✅ and assigns #${pickItemNum || ''} to ${empName} at ${empLoc}.`) : (isAlreadyCompleted ? `Delivered${(dateChangedVal || oldDateAssigned || (target && target.completedDate)) ? ` on ${this.escapeHtml(dateChangedVal || oldDateAssigned || target.completedDate)}` : ''}. Old item sent to Cody's Truck; new item assigned to employee.` : `Entering a date marks the swap Delivered ✅, reassigns old item ${oldItemNum || ''} to Cody's Truck (Ready For Test), and assigns ${pickItemNum || ''} to ${empName}.`))}
             </p>
           </div>
           ${isAlreadyCompleted ? `
@@ -6007,7 +6034,7 @@ class TripPlannerApp {
               <span>📅 Change Completed Date:</span>
               <input type="date" id="swap-edit-completion-date" value="${curCompletedIso || initialDateVal}" class="form-control" style="padding: 4px 8px; font-size: 12px; background: var(--bg-primary); color: #f8fafc; border: 1px solid var(--border-color); border-radius: 4px;" />
             </label>
-            <button class="btn btn-secondary admin-only-control" style="padding: 4px 10px; font-size: 11.5px; font-weight: 700; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 4px; cursor: pointer;" onclick="window.tripPlanner.updateCompletedSwapDate('${tableKey}', ${swRowIdx !== null ? swRowIdx : `'${this.escapeJs(empName)}'`}, '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}')">
+            <button class="btn btn-secondary admin-only-control" style="padding: 4px 10px; font-size: 11.5px; font-weight: 700; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 4px; cursor: pointer;" onclick="window.tripPlanner.updateCompletedSwapDate('${tableKey}', ${swRowIdx !== null ? swRowIdx : `'${this.escapeJs(empName)}'`}, '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}', '${this.escapeJs(pickItemNum)}')">
               <span>Save Date</span>
             </button>
             <span style="font-size: 11px; color: var(--text-muted);">${targetScheduledDate ? `Scheduled Trip: ${targetScheduledDate}` : ''}</span>
@@ -6047,17 +6074,17 @@ class TripPlannerApp {
     if (actionsEl) {
       if (!isAlreadyCompleted) {
         actionsEl.innerHTML = `
-          <button class="btn admin-only-control" style="background-color: ${isReclaim ? '#f59e0b' : '#10b981'}; color: ${isReclaim ? '#000' : 'white'}; font-weight: 800; font-size: 13px; padding: 8px 18px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 8px ${isReclaim ? 'rgba(245, 158, 11, 0.4)' : 'rgba(168, 85, 247, 0.4)'};" onclick="window.tripPlanner.executeCompleteSwapFromModal('${tableKey}', ${swRowIdx !== null ? swRowIdx : `'${this.escapeJs(empName)}'`}, '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}')">
-            <span>✓ ${isReclaim ? 'Reclaim Item & Update Inventory' : 'Complete Swap & Update Inventory'}</span>
+          <button class="btn admin-only-control" style="background-color: ${isReclaim ? '#f59e0b' : '#10b981'}; color: ${isReclaim ? '#000' : 'white'}; font-weight: 800; font-size: 13px; padding: 8px 18px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 8px ${isReclaim ? 'rgba(245, 158, 11, 0.4)' : 'rgba(168, 85, 247, 0.4)'};" onclick="window.tripPlanner.executeCompleteSwapFromModal('${tableKey}', ${swRowIdx !== null ? swRowIdx : `'${this.escapeJs(empName)}'`}, '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}', '${this.escapeJs(pickItemNum)}')">
+            <span>✓ ${isReclaim ? 'Reclaim Item & Update Inventory' : (isNewAssignment ? 'Complete Delivery & Assign Item' : 'Complete Swap & Update Inventory')}</span>
           </button>
         `;
       } else {
         actionsEl.innerHTML = `
-          <button class="btn btn-primary" style="background-color: #3b82f6; color: white; font-weight: 700; font-size: 12px; padding: 6px 14px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 5px;" onclick="window.tripPlanner.dismissCompletedSwap('${tableKey}', '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}');">
+          <button class="btn btn-primary" style="background-color: #3b82f6; color: white; font-weight: 700; font-size: 12px; padding: 6px 14px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 5px;" onclick="window.tripPlanner.dismissCompletedSwap('${tableKey}', '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}', '${this.escapeJs(pickItemNum)}');">
             <span>✓ Dismiss from Schedule</span>
           </button>
-          <button class="btn btn-secondary admin-only-control" style="color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); font-size: 12px; font-weight: 700; padding: 6px 14px; border-radius: 6px; cursor: pointer;" onclick="window.tripPlanner.revertSwapFromModal('${tableKey}', ${swRowIdx !== null ? swRowIdx : `'${this.escapeJs(empName)}'`}, '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}')">
-            <span>↩ Revert Swap to Pending</span>
+          <button class="btn btn-secondary admin-only-control" style="color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); font-size: 12px; font-weight: 700; padding: 6px 14px; border-radius: 6px; cursor: pointer;" onclick="window.tripPlanner.revertSwapFromModal('${tableKey}', ${swRowIdx !== null ? swRowIdx : `'${this.escapeJs(empName)}'`}, '${this.escapeJs(empName)}', '${this.escapeJs(oldItemNum)}', '${this.escapeJs(pickItemNum)}')">
+            <span>↩ Revert ${isNewAssignment ? 'Delivery' : 'Swap'} to Pending</span>
           </button>
         `;
       }
@@ -6071,14 +6098,16 @@ class TripPlannerApp {
     if (modal) modal.classList.remove('active');
   }
 
-  dismissCompletedSwap(tableKey, empName, oldItemNum) {
+  dismissCompletedSwap(tableKey, empName, oldItemNum, pickItemNum = '') {
     const targetEmp = (empName || '').trim().toLowerCase();
-    const targetItm = (oldItemNum || '').trim().toLowerCase();
+    const targetItm = (oldItemNum || pickItemNum || '').trim().toLowerCase();
+    const sheetPrefix = `${String(tableKey || '').toLowerCase()}|`;
     if (this.scheduledSwaps) {
       let changed = false;
       Object.keys(this.scheduledSwaps).forEach(k => {
         const kLower = k.toLowerCase();
-        if (kLower.includes(targetEmp) && (!targetItm || kLower.includes(targetItm))) {
+        const sheetMatches = !tableKey || kLower.startsWith(sheetPrefix) || !kLower.includes('_swaps|');
+        if (sheetMatches && kLower.includes(targetEmp) && (!targetItm || kLower.includes(targetItm))) {
           delete this.scheduledSwaps[k];
           changed = true;
         }
@@ -6089,7 +6118,9 @@ class TripPlannerApp {
     }
     if (!this.dismissedSwaps) this.dismissedSwaps = this.loadDismissedSwaps();
     Object.keys(this.scheduledSwaps || {}).forEach(k => {
-      if (k.toLowerCase().includes(targetEmp)) this.dismissedSwaps[k] = true;
+      const kLower = k.toLowerCase();
+      const sheetMatches = !tableKey || kLower.startsWith(sheetPrefix) || !kLower.includes('_swaps|');
+      if (sheetMatches && kLower.includes(targetEmp) && (!targetItm || kLower.includes(targetItm))) this.dismissedSwaps[k] = true;
     });
     this.dismissedSwaps[`comp_${tableKey}_${targetEmp}_${targetItm}`] = true;
     this.saveDismissedSwaps();
@@ -6100,7 +6131,7 @@ class TripPlannerApp {
     this.renderPickedSwapsList();
   }
 
-  async updateCompletedSwapDate(tableKey, rowIdxOrEmp, empName, currentItem) {
+  async updateCompletedSwapDate(tableKey, rowIdxOrEmp, empName, currentItem, pickItem = '') {
     if (window.currentRoleMode === 'view_only') return;
     const dateInput = document.getElementById('swap-edit-completion-date');
     const dateVal = dateInput ? dateInput.value : '';
@@ -6113,7 +6144,7 @@ class TripPlannerApp {
     const dateFormatted = `${String(dObj.getMonth() + 1).padStart(2, '0')}/${String(dObj.getDate()).padStart(2, '0')}/${dObj.getFullYear()}`;
 
     const swTable = this.db ? this.db.getTable(tableKey) : null;
-    const swRow = this.findSwapRowForItem(swTable, rowIdxOrEmp, empName, currentItem);
+    const swRow = this.findSwapRowForItem(swTable, rowIdxOrEmp, empName, currentItem, pickItem);
 
     const sm = window.swapEngine || window.swapsManager;
     if (sm && typeof sm.handleDateChangedEdit === 'function') {
@@ -6128,9 +6159,9 @@ class TripPlannerApp {
     if (chkOfficeEdit) {
       const isOffice = chkOfficeEdit.checked;
       const note = inputOfficeEdit ? inputOfficeEdit.value.trim() : '';
-      const sKey = (typeof this.getSwapKey === 'function') ? this.getSwapKey({ tableKey, employeeName: empName, currentItem }) : '';
+      const sKey = (typeof this.getSwapKey === 'function') ? this.getSwapKey({ tableKey, employeeName: empName, currentItem, pickItem }) : '';
       const dateKeyIso = this.normalizeDateKey(dateVal) || '';
-      this.setSwapOfficeTask(sKey, dateKeyIso, { tableKey, employeeName: empName, currentItem, isCompleted: true, completedDate: dateFormatted }, isOffice, note);
+      this.setSwapOfficeTask(sKey, dateKeyIso, { tableKey, employeeName: empName, currentItem, pickItem, isCompleted: true, completedDate: dateFormatted }, isOffice, note);
     }
 
         this.showToast(`Updated completion date for ${empName} to ${dateFormatted}.`);
@@ -6143,7 +6174,7 @@ class TripPlannerApp {
     }
   }
 
-  async executeCompleteSwapFromModal(tableKey, rowIdxOrEmp, empName, currentItem) {
+  async executeCompleteSwapFromModal(tableKey, rowIdxOrEmp, empName, currentItem, pickItem = '') {
     if (window.currentRoleMode === 'view_only') return;
     const dateInput = document.getElementById('swap-completion-date');
     const dateVal = dateInput ? dateInput.value : '';
@@ -6156,7 +6187,7 @@ class TripPlannerApp {
     const dateFormatted = `${String(dObj.getMonth() + 1).padStart(2, '0')}/${String(dObj.getDate()).padStart(2, '0')}/${dObj.getFullYear()}`;
 
     const swTable = this.db ? this.db.getTable(tableKey) : null;
-    const swRow = this.findSwapRowForItem(swTable, rowIdxOrEmp, empName, currentItem);
+    const swRow = this.findSwapRowForItem(swTable, rowIdxOrEmp, empName, currentItem, pickItem);
 
     const sm = window.swapEngine || window.swapsManager;
     if (sm && typeof sm.handleDateChangedEdit === 'function') {
@@ -6185,6 +6216,7 @@ class TripPlannerApp {
       tableKey,
       employeeName: empName,
       currentItem,
+      pickItem,
       type: itemType,
       label: itemType,
       isCompleted: true,
@@ -6194,9 +6226,13 @@ class TripPlannerApp {
     const sKey = (typeof this.getSwapKey === 'function') ? this.getSwapKey(swapDataForOffice) : '';
     this.setSwapOfficeTask(sKey, dateKeyIso, swapDataForOffice, isOffice, note);
 
-        const isModalReclaim = (swRow && (swRow['Days Left'] === 'PREV EMP' || String(swRow['Days Left'] || '').includes('PREV') || String(swRow['Status'] || '').toLowerCase().includes('return to shelf'))) || !swRow || !swRow['Pick List Item #'] || swRow['Pick List Item #'] === '—';
+    const rowPickNum = (swRow && (swRow['Pick List Item #'] || swRow['Pick List Glove #'] || swRow['Pick List Sleeve #'])) || pickItem || '';
+    const isModalReclaim = (swRow && (swRow['Days Left'] === 'PREV EMP' || String(swRow['Days Left'] || '').includes('PREV') || String(swRow['Status'] || '').toLowerCase().includes('return to shelf'))) || !rowPickNum || rowPickNum === '—';
+    const isModalNewAssign = !isModalReclaim && (!currentItem || currentItem === '—' || currentItem === '-');
     if (isModalReclaim) {
       this.showToast(`✅ Reclaim completed for ${empName}! Item #${currentItem || ''} transferred to Cody's Truck (Ready For Test).`);
+    } else if (isModalNewAssign) {
+      this.showToast(`✅ New ${itemType.toLowerCase()} #${rowPickNum} delivered & assigned to ${empName}!`);
     } else {
       this.showToast(`✅ Swap completed for ${empName}! Swaps sheet & Inventory updated.`);
     }
@@ -6210,7 +6246,7 @@ class TripPlannerApp {
     }
   }
 
-  async revertSwapFromModal(tableKey, rowIdxOrEmp, empName, currentItem) {
+  async revertSwapFromModal(tableKey, rowIdxOrEmp, empName, currentItem, pickItem = '') {
     if (window.currentRoleMode === 'view_only') {
       this.showToast('App is in View Only mode. Swaps cannot be reverted.', true);
       return;
@@ -6220,7 +6256,7 @@ class TripPlannerApp {
     }
 
     const swTable = this.db ? this.db.getTable(tableKey) : null;
-    const swRow = this.findSwapRowForItem(swTable, rowIdxOrEmp, empName, currentItem);
+    const swRow = this.findSwapRowForItem(swTable, rowIdxOrEmp, empName, currentItem, pickItem);
 
     const sm = window.swapEngine || window.swapsManager;
     if (sm && typeof sm.handleDateChangedEdit === 'function') {
@@ -10111,15 +10147,16 @@ class TripPlannerApp {
           let swapsHtml = emp.swaps.map(s => {
             const isGlove = s.type === 'Glove';
             const isReclaim = !!s.isReclaim;
+            const isNewAssignment = !isReclaim && (!s.currentItem || s.currentItem === '—' || s.currentItem === '-') && !!(s.pickItem && s.pickItem !== '—' && s.pickItem !== '-');
             const typeColor = isReclaim ? '#fbbf24' : (isGlove ? '#93c5fd' : '#d8b4fe');
             const typeBg = isReclaim ? 'rgba(245, 158, 11, 0.15)' : (isGlove ? 'rgba(59, 130, 246, 0.15)' : 'rgba(168, 85, 247, 0.15)');
             const typeBorder = isReclaim ? 'rgba(245, 158, 11, 0.35)' : (isGlove ? 'rgba(59, 130, 246, 0.3)' : 'rgba(168, 85, 247, 0.3)');
 
             return `
-              <div class="picked-swap-item-card" draggable="true" style="background: rgba(0, 0, 0, 0.25); border: 1px solid ${isReclaim ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; border-radius: 4px; padding: 5px 7px; margin-top: 4px; cursor: pointer; transition: border-color 0.15s ease;" title="${isReclaim ? 'Click to view reclaim details or drag to schedule' : 'Click to view swap details or drag to schedule'}" onmouseover="this.style.borderColor='${isReclaim ? '#fbbf24' : '#60a5fa'}'" onmouseout="this.style.borderColor='${isReclaim ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.06)'}'" onclick="window.tripPlanner.openSwapDetailsModal(${JSON.stringify(s).replace(/"/g, '&quot;')}, null, '${this.escapeJs(locName)}')">
+              <div class="picked-swap-item-card" draggable="true" style="background: rgba(0, 0, 0, 0.25); border: 1px solid ${isReclaim ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; border-radius: 4px; padding: 5px 7px; margin-top: 4px; cursor: pointer; transition: border-color 0.15s ease;" title="${isReclaim ? 'Click to view reclaim details or drag to schedule' : (isNewAssignment ? 'Click to view new assignment details or drag to schedule delivery' : 'Click to view swap details or drag to schedule')}" onmouseover="this.style.borderColor='${isReclaim ? '#fbbf24' : '#60a5fa'}'" onmouseout="this.style.borderColor='${isReclaim ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.06)'}'" onclick="window.tripPlanner.openSwapDetailsModal(${JSON.stringify(s).replace(/"/g, '&quot;')}, null, '${this.escapeJs(locName)}')">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
                   <span class="badge" style="background: ${typeBg}; color: ${typeColor}; border: 1px solid ${typeBorder}; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px;">
-                    ${isReclaim ? '📦 Reclaim ' : ''}${isGlove ? '🧤 Glove' : '🧤 Sleeve'}${s.itemClass ? ` (CL ${this.escapeHtml(s.itemClass)})` : ''}
+                    ${isReclaim ? '📦 Reclaim ' : (isNewAssignment ? '🆕 New ' : '')}${isGlove ? '🧤 Glove' : '🧤 Sleeve'}${s.itemClass ? ` (CL ${this.escapeHtml(s.itemClass)})` : ''}
                   </span>
                   <div style="display: flex; gap: 4px; align-items: center;">
                     ${this.formatDaysLeftBadge(s.daysLeft, s.changeOutDate, isReclaim)}
@@ -10144,11 +10181,15 @@ class TripPlannerApp {
                       Reclaim: <strong style="color: #f87171;">#${this.escapeHtml(s.currentItem || '—')}</strong>
                       &nbsp;➔&nbsp;
                       <strong style="color: #fbbf24;">Helena 🏢</strong>
+                    ` : (isNewAssignment ? `
+                      <span style="color: #7dd3fc; font-weight: 600;">New Assignment</span>
+                      &nbsp;➔&nbsp;
+                      Pick: <strong style="color: #4ade80;">#${this.escapeHtml(s.pickItem || '—')}</strong>
                     ` : `
                       Current: <strong style="color: #f87171;">${this.escapeHtml(s.currentItem || '—')}</strong>
                       &nbsp;➔&nbsp;
                       Pick: <strong style="color: #4ade80;">${this.escapeHtml(s.pickItem || '—')}</strong>
-                    `}
+                    `)}
                   </span>
                   ${s.size ? `<span style="font-size: 10px; color: #94a3b8;">Sz: ${this.escapeHtml(s.size)}</span>` : ''}
                 </div>

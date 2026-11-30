@@ -885,15 +885,6 @@
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="f-esl-id">
-            <span>ESL ID</span>
-            <span class="field-opt">Optional</span>
-          </label>
-          <input type="text" id="f-esl-id" class="field-input" placeholder="e.g., ESL-889421"
-            value="${escapeHtml(vals.eslId || '')}" autocapitalize="characters">
-        </div>
-
-        <div class="field-group">
           <label class="field-label" for="f-size-select">
             <span>Size <span class="field-req">*</span></span>
           </label>
@@ -919,7 +910,7 @@
 
         ${renderDateWithNoneField('f-test-date', 'Test Date', vals.testDate)}
 
-        <div class="field-group">
+        <div class="field-group full-width">
           <label class="field-label" for="f-notes">
             <span>Notes</span>
             <span class="field-opt">Optional</span>
@@ -1720,7 +1711,6 @@
       if (!testDate) return { error: 'Please enter the test date or tap "None (No Sticker)".' };
 
       entry.employeeName = employeeName;
-      entry.eslId = val('f-esl-id');
       entry.size = size;
       entry.itemClass = itemClass;
       entry.testDate = testDate;
@@ -1854,7 +1844,6 @@
       nextPrefill = { ...entry };
       delete nextPrefill.id;
       nextPrefill.itemNum = '';
-      if (nextPrefill.eslId) nextPrefill.eslId = '';
       if (nextPrefill.serialNum) nextPrefill.serialNum = '';
       if (nextPrefill.reason) nextPrefill.reason = '';
       nextPrefill.notes = '';
@@ -1884,7 +1873,6 @@
     const pushOk = (text) => pills.push({ text, ok: true });
 
     if (catKey === 'gloves' || catKey === 'sleeves') {
-      if (it.eslId) pushStd(`ESL: ${it.eslId}`);
       if (it.size) pushStd(`Size ${it.size}`);
       if (it.itemClass !== undefined && it.itemClass !== null && String(it.itemClass).trim() !== '') pushStd(`Class ${it.itemClass}`);
       pushDatePill('Tested', it.testDate);

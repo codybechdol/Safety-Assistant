@@ -14,6 +14,298 @@ class SMSDialogEngine {
   }
 
   /**
+   * Returns true specifically for Crane Certification (excludes Crane Evaluation).
+   */
+  isCraneCertType(certType) {
+    const ct = String(certType || '').toLowerCase().trim();
+    return ct.includes('crane') && !ct.includes('eval');
+  }
+
+  /**
+   * Parses the Expiring Certs "SMS" column into independent SMS Notification
+   * and Crane Class Enrollment states (e.g. "Sent 11/30/2026 | Enrolled 12/01/2026").
+   */
+  parseCertSmsStatus(rawVal) {
+    const raw = String(rawVal || '').trim();
+    const result = {
+      raw,
+      hasSmsNotif: false,
+      smsKind: null,
+      smsDate: '',
+      smsSegment: '',
+      isEnrolled: false,
+      enrolledDate: '',
+      enrolledSegment: ''
+    };
+    if (!raw) return result;
+
+    const segments = raw.split('|').map(s => s.trim()).filter(Boolean);
+    segments.forEach(seg => {
+      const segLower = seg.toLowerCase();
+      if (segLower.includes('send sms') || segLower === 'no phone') {
+        return;
+      }
+      if (segLower.includes('enrolled')) {
+        result.isEnrolled = true;
+        result.enrolledSegment = seg;
+        result.enrolledDate = seg
+          .replace(/^(?:🏗️\s*|🎓\s*|✅\s*)?/u, '')
+          .replace(/^(?:crane\s*)?(?:class\s*)?enrolled\s*:?\s*/i, '')
+          .trim();
+        return;
+      }
+      if (
+        segLower.includes('sent') ||
+        segLower.includes('notified') ||
+        segLower.includes('instruction') ||
+        segLower.includes('registered')
+      ) {
+        result.hasSmsNotif = true;
+        result.smsSegment = seg;
+        if (segLower.includes('instruction') || segLower.includes('registered')) {
+          result.smsKind = 'instructions';
+        } else if (segLower.includes('notified')) {
+          result.smsKind = 'notified';
+        } else {
+          result.smsKind = 'sent';
+        }
+        result.smsDate = seg
+          .replace(/^(?:💬\s*|📱\s*|✅\s*|📋\s*)?/u, '')
+          .replace(/^instructions?\s*sent\s*:?\s*/i, '')
+          .replace(/^sent\s*:?\s*/i, '')
+          .replace(/^notified\s*:?\s*/i, '')
+          .replace(/^registered\s*:?\s*/i, '')
+          .replace(/^sms\s*:?\s*/i, '')
+          .trim();
+      }
+    });
+
+    return result;
+  }
+
+  /**
+   * Composes SMS Notification + optional Crane Class Enrollment into one clean
+   * cell value stored in the Expiring Certs "SMS" column.
+   */
+  composeCertSmsStatus(smsSegment, enrolledSegment) {
+    const parts = [];
+    const s = String(smsSegment || '').trim();
+    const e = String(enrolledSegment || '').trim();
+    if (s) parts.push(s);
+    if (e) parts.push(e);
+    return parts.join(' | ');
+  }
+
+  /**
+   * Finds the matching Expiring Certs row reliably by row index (verified) or
+   * employee name + certification type (distinguishing Crane Cert vs Crane Evaluation).
+   */
+  findExpiringCertRow(certsTable, employeeName, certType, rowIdx = null) {
+    if (!certsTable || !Array.isArray(certsTable.rows)) return null;
+    const empNorm = String(employeeName || '').toLowerCase().trim();
+    const certNorm = String(certType || '').toLowerCase().trim();
+    const targetIsEval = certNorm.includes('eval');
+
+    const matchesRow = (r, strict = true) => {
+      const rEmp = String(r['Employee Name'] || r['Employee'] || r['Name'] || Object.values(r)[0] || '').toLowerCase().trim();
+      const rType = String(r['Item Type'] || r['Cert Type'] || r['Certification'] || r['Type'] || '').toLowerCase().trim();
+      if (!rEmp || !rType) return false;
+      const empOk = strict
+        ? rEmp === empNorm
+        : (rEmp === empNorm || rEmp.includes(empNorm) || empNorm.includes(rEmp));
+      if (!empOk) return false;
+      if (certNorm.includes('crane') && rType.includes('crane') && (rType.includes('eval') !== targetIsEval)) {
+        return false;
+      }
+      return strict
+        ? rType === certNorm
+        : (rType === certNorm || rType.includes(certNorm) || certNorm.includes(rType));
+    };
+
+    if (rowIdx !== null && rowIdx !== undefined) {
+      const byIdx = certsTable.rows.find(r => r._rowIdx === rowIdx) ||
+        (typeof rowIdx === 'number' && rowIdx >= 2 ? certsTable.rows[rowIdx - 2] : null);
+      if (byIdx && (!empNorm || !certNorm || matchesRow(byIdx, false))) {
+        return byIdx;
+      }
+    }
+
+    if (empNorm && certNorm) {
+      return certsTable.rows.find(r => matchesRow(r, true)) ||
+        certsTable.rows.find(r => matchesRow(r, false)) ||
+        null;
+    }
+
+    return null;
+  }
+
+  /**
+   * Toggles (or sets) Crane Class enrollment confirmation on an employee's Crane Cert
+   * while preserving any existing SMS Notification confirmation in the same SMS column.
+   */
+  async toggleCraneClassEnrolled(employeeName, certType, rowIdx = null, explicitState = null) {
+    if (window.currentRoleMode === 'view_only') return;
+
+    const snap = (this.db && typeof this.db.getSnapshot === 'function')
+      ? this.db.getSnapshot()
+      : (this.db ? this.db.snapshot : null);
+    const certsTable = snap && snap.tables ? (snap.tables['expiring_certs'] || snap.tables['Expiring Certs']) : null;
+    if (!certsTable || !certsTable.rows) return;
+
+    const headers = certsTable.headers || [];
+    let colIdx = headers.findIndex(h => /^sms/i.test(String(h || '').trim())) + 1;
+    if (colIdx <= 0) colIdx = 9;
+
+    const matchedRow = this.findExpiringCertRow(certsTable, employeeName, certType, rowIdx);
+    if (!matchedRow) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(`Could not find ${certType || 'Crane Cert'} record for ${employeeName}.`, 'error');
+      }
+      return;
+    }
+
+    let targetRowIdx = matchedRow._rowIdx;
+    if (!targetRowIdx) {
+      const idxInRows = certsTable.rows.indexOf(matchedRow);
+      if (idxInRows !== -1) {
+        targetRowIdx = idxInRows + 2;
+        matchedRow._rowIdx = targetRowIdx;
+      } else {
+        targetRowIdx = rowIdx;
+      }
+    }
+
+    const oldSmsVal = String(matchedRow['SMS'] || '').trim();
+    const parsed = this.parseCertSmsStatus(oldSmsVal);
+    const nextEnrolled = explicitState !== null ? Boolean(explicitState) : !parsed.isEnrolled;
+
+    const todayStr = new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+    const nextEnrolledSegment = nextEnrolled ? `Enrolled ${todayStr}` : '';
+    const newSmsVal = this.composeCertSmsStatus(parsed.smsSegment, nextEnrolledSegment);
+
+    const rowEmpName = String(matchedRow['Employee Name'] || matchedRow['Employee'] || matchedRow['Name'] || employeeName || '').trim();
+    const rowCertType = String(matchedRow['Item Type'] || matchedRow['Cert Type'] || matchedRow['Certification'] || certType || 'Crane Cert').trim();
+
+    matchedRow['SMS'] = newSmsVal;
+    if (certsTable.rawGrid && targetRowIdx && certsTable.rawGrid[targetRowIdx - 1]) {
+      certsTable.rawGrid[targetRowIdx - 1][colIdx - 1] = newSmsVal;
+    }
+
+    if (this.db && typeof this.db.addMutation === 'function') {
+      await this.db.addMutation({
+        action: 'UPDATE_CELL',
+        sheetName: certsTable.name || 'Expiring Certs',
+        tableKey: 'expiring_certs',
+        row: targetRowIdx,
+        col: colIdx,
+        header: headers[colIdx - 1] || 'SMS',
+        itemIdentifier: `${rowEmpName} | ${rowCertType}`,
+        employeeName: rowEmpName,
+        certName: rowCertType,
+        itemType: rowCertType,
+        oldValue: oldSmsVal,
+        value: newSmsVal
+      });
+    }
+
+    if (this.db && typeof this.db.saveLocalSnapshot === 'function') {
+      await this.db.saveLocalSnapshot();
+    } else if (this.db && typeof this.db.persistSnapshot === 'function') {
+      await this.db.persistSnapshot(snap);
+    }
+
+    // Refresh Expiring Certs view and active sheet view
+    if (window.sheetNavigator) {
+      if (
+        typeof window.sheetNavigator.renderExpiringCerts === 'function' &&
+        (window.sheetNavigator.currentSheetKey === 'expiring_certs' ||
+          document.getElementById('expiring-certs-view')?.classList.contains('active'))
+      ) {
+        window.sheetNavigator.renderExpiringCerts();
+      } else if (typeof window.sheetNavigator.renderActiveView === 'function') {
+        window.sheetNavigator.renderActiveView();
+      } else if (typeof window.sheetNavigator.renderCurrentSheet === 'function') {
+        window.sheetNavigator.renderCurrentSheet();
+      }
+    }
+
+    // Refresh Employee Profile modal if currently open for this employee
+    if (window.employeeProfileEngine && window.employeeProfileEngine.currentEmployeeData) {
+      const profileEmp = String(window.employeeProfileEngine.currentEmployeeData.displayName || '').toLowerCase().trim();
+      if (profileEmp === rowEmpName.toLowerCase() || profileEmp.includes(rowEmpName.toLowerCase()) || rowEmpName.toLowerCase().includes(profileEmp)) {
+        const match = (window.employeeProfileEngine.currentEmployeeData.certifications || []).find(c => {
+          const ct = String(c.certType || '').toLowerCase().trim();
+          const targetCt = rowCertType.toLowerCase();
+          if (ct.includes('crane') && targetCt.includes('crane') && (ct.includes('eval') !== targetCt.includes('eval'))) {
+            return false;
+          }
+          return ct === targetCt || ct.includes(targetCt) || targetCt.includes(ct);
+        });
+        if (match) {
+          match.smsStatus = newSmsVal;
+          const modalBody = document.getElementById('employee-profile-modal-body');
+          if (modalBody) window.employeeProfileEngine.renderModalContent(modalBody);
+        }
+      }
+    }
+
+    // Update Crane status bar inside SMS modal if it's currently open on this cert
+    if (
+      this.currentContext &&
+      this.currentContext.type === 'cert' &&
+      this.currentContext.isCraneCert &&
+      String(this.currentContext.employeeName || '').toLowerCase().trim() === rowEmpName.toLowerCase()
+    ) {
+      this.currentContext.existingSmsRaw = newSmsVal;
+      const statusBox = document.getElementById('dt-sms-crane-enrollment-status');
+      if (statusBox) {
+        statusBox.innerHTML = this._buildCraneModalStatusInnerHtml(this.currentContext);
+      }
+    }
+
+    if (typeof window.showToast === 'function') {
+      if (nextEnrolled) {
+        window.showToast(`🏗️ Marked ${rowEmpName} as enrolled in Crane Class (${todayStr})`, 'success');
+      } else {
+        window.showToast(`↩️ Unmarked Crane Class enrollment for ${rowEmpName}`, 'info');
+      }
+    }
+  }
+
+  /**
+   * Builds the live Crane Cert tracking status strip inside the SMS modal
+   */
+  _buildCraneModalStatusInnerHtml(ctx) {
+    const parsed = this.parseCertSmsStatus(ctx.existingSmsRaw || '');
+    const isReadOnly = window.currentRoleMode === 'view_only';
+    const smsBadgeHtml = parsed.hasSmsNotif
+      ? `<span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); font-size: 11px; padding: 3px 8px; border-radius: 5px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+           ${parsed.smsKind === 'notified' ? '✅ Notified' : '📱 SMS Sent'}${parsed.smsDate ? `: ${this.escapeHtml(parsed.smsDate)}` : ''}
+         </span>`
+      : `<span style="font-size: 11.5px; color: var(--text-muted); font-weight: 600;">⏳ SMS not logged yet</span>`;
+
+    return `
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary);">Tracking:</span>
+          ${smsBadgeHtml}
+          ${parsed.isEnrolled ? `
+            <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.5); font-size: 11px; padding: 3px 8px; border-radius: 5px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+              🏗️ Class Enrolled${parsed.enrolledDate ? `: ${this.escapeHtml(parsed.enrolledDate)}` : ''}
+            </span>
+          ` : ''}
+        </div>
+        ${!isReadOnly ? `
+          <label style="display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; color: ${parsed.isEnrolled ? '#38bdf8' : '#e2e8f0'}; cursor: pointer; user-select: none; padding: 4px 10px; border-radius: 6px; background: ${parsed.isEnrolled ? 'rgba(14, 165, 233, 0.16)' : 'rgba(255,255,255,0.04)'}; border: 1px solid ${parsed.isEnrolled ? 'rgba(56, 189, 248, 0.5)' : 'rgba(148, 163, 184, 0.35)'};">
+            <input type="checkbox" ${parsed.isEnrolled ? 'checked' : ''} onchange="window.smsDialogEngine.toggleCraneClassEnrolled('${this.escapeJs(ctx.employeeName)}', '${this.escapeJs(ctx.certType)}', ${ctx.rowIdx !== null && ctx.rowIdx !== undefined ? ctx.rowIdx : 'null'}, this.checked)" style="accent-color: #0ea5e9; width: 15px; height: 15px; cursor: pointer;">
+            <span>🏗️ Enrolled in Crane Class</span>
+          </label>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  /**
    * Returns default SMS template stock messages matching Google Sheets
    */
   getDefaultTemplates() {
@@ -554,7 +846,18 @@ Please let me know so we can get this updated. Thanks!`;
 
     const certLower = String(certType || '').toLowerCase();
     const isFirstAidCpr = certLower.includes('cpr') || certLower.includes('1st aid') || certLower.includes('first aid');
-    const isCraneCert = certLower.includes('crane');
+    const isCraneCert = this.isCraneCertType(certType);
+
+    let existingSmsRaw = '';
+    const snap = (this.db && typeof this.db.getSnapshot === 'function') ? this.db.getSnapshot() : (this.db ? this.db.snapshot : null);
+    const certsTable = snap && snap.tables ? (snap.tables['expiring_certs'] || snap.tables['Expiring Certs']) : null;
+    if (certsTable) {
+      const existingRow = this.findExpiringCertRow(certsTable, employeeName, certType, rowIdx);
+      if (existingRow) {
+        existingSmsRaw = String(existingRow['SMS'] || '').trim();
+        if (rowIdx === null && existingRow._rowIdx) rowIdx = existingRow._rowIdx;
+      }
+    }
 
     this.currentContext = {
       type: 'cert',
@@ -567,6 +870,7 @@ Please let me know so we can get this updated. Thanks!`;
       cleanPhone,
       isFirstAidCpr,
       isCraneCert,
+      existingSmsRaw,
       defaultMsg,
       rowIdx,
       colIdx,
@@ -829,6 +1133,11 @@ Please let me know so we can get this updated. Thanks!`;
       </div>
 
       ${ctx.isCraneCert ? `
+        <!-- Crane Class Enrollment & Notification Status Strip -->
+        <div id="dt-sms-crane-enrollment-status" style="background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.32); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px;">
+          ${this._buildCraneModalStatusInnerHtml(ctx)}
+        </div>
+
         <!-- Crane Class Interactive Dates Section -->
         <div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 16px;">
           <div style="font-size: 13px; font-weight: 700; color: #f59e0b; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
@@ -1196,14 +1505,15 @@ Please let me know so we can get this updated. Thanks!`;
     }
 
     const isInstructions = ctx.type === 'instructions';
-    let notifStatus = '';
+    let smsSegment = '';
     if (isInstructions) {
-      notifStatus = `Instructions Sent ${todayStr}`;
+      smsSegment = `Instructions Sent ${todayStr}`;
     } else if (actionType === 'notified') {
-      notifStatus = `Notified ${todayStr}`;
+      smsSegment = `Notified ${todayStr}`;
     } else {
-      notifStatus = `Sent ${todayStr}`;
+      smsSegment = `Sent ${todayStr}`;
     }
+    let notifStatus = smsSegment;
 
     const snap = (this.db && typeof this.db.getSnapshot === 'function') ? this.db.getSnapshot() : (this.db ? this.db.snapshot : null);
     const certsTable = snap && snap.tables ? (snap.tables['expiring_certs'] || snap.tables['Expiring Certs']) : null;
@@ -1213,24 +1523,23 @@ Please let me know so we can get this updated. Thanks!`;
       let colIdx = headers.findIndex(h => /^sms/i.test(h)) + 1;
       if (colIdx <= 0) colIdx = 9;
 
-      let matchedRow = null;
-      if (ctx.rowIdx !== null) {
-        matchedRow = certsTable.rows.find(r => r._rowIdx === ctx.rowIdx);
-      }
-      if (!matchedRow) {
-        const empNorm = String(ctx.employeeName || '').toLowerCase().trim();
-        const certNorm = String(ctx.certType || '').toLowerCase().trim();
-        matchedRow = certsTable.rows.find(r => {
-          const rEmp = String(r['Employee Name'] || r['Name'] || Object.values(r)[0] || '').toLowerCase().trim();
-          const rType = String(r['Item Type'] || r['Cert Type'] || r['Type'] || '').toLowerCase().trim();
-          return (rEmp === empNorm || rEmp.includes(empNorm) || empNorm.includes(rEmp)) &&
-                 (rType === certNorm || rType.includes(certNorm) || certNorm.includes(rType));
-        });
-      }
+      const matchedRow = this.findExpiringCertRow(certsTable, ctx.employeeName, ctx.certType, ctx.rowIdx);
 
       if (matchedRow) {
-        const targetRowIdx = matchedRow._rowIdx || ctx.rowIdx;
-        const oldSmsVal = matchedRow['SMS'] || '💬 Send SMS';
+        let targetRowIdx = matchedRow._rowIdx;
+        if (!targetRowIdx) {
+          const idxInRows = certsTable.rows.indexOf(matchedRow);
+          targetRowIdx = idxInRows !== -1 ? idxInRows + 2 : ctx.rowIdx;
+          if (targetRowIdx) matchedRow._rowIdx = targetRowIdx;
+        }
+        const oldSmsVal = String(matchedRow['SMS'] || '').trim();
+        const existingParsed = this.parseCertSmsStatus(oldSmsVal);
+        // Preserve Crane Class enrollment confirmation if already recorded!
+        notifStatus = this.composeCertSmsStatus(smsSegment, existingParsed.enrolledSegment);
+
+        const rowEmpName = String(matchedRow['Employee Name'] || matchedRow['Employee'] || matchedRow['Name'] || ctx.employeeName || '').trim();
+        const rowCertType = String(matchedRow['Item Type'] || matchedRow['Cert Type'] || matchedRow['Certification'] || ctx.certType || '').trim();
+
         matchedRow['SMS'] = notifStatus;
         if (certsTable.rawGrid && targetRowIdx && certsTable.rawGrid[targetRowIdx - 1]) {
           certsTable.rawGrid[targetRowIdx - 1][colIdx - 1] = notifStatus;
@@ -1244,6 +1553,10 @@ Please let me know so we can get this updated. Thanks!`;
             row: targetRowIdx,
             col: colIdx,
             header: headers[colIdx - 1] || 'SMS',
+            itemIdentifier: `${rowEmpName} | ${rowCertType}`,
+            employeeName: rowEmpName,
+            certName: rowCertType,
+            itemType: rowCertType,
             oldValue: oldSmsVal,
             value: notifStatus
           });
@@ -1273,6 +1586,9 @@ Please let me know so we can get this updated. Thanks!`;
       const match = (window.employeeProfileEngine.currentEmployeeData.certifications || []).find(c => {
         const ct = String(c.certType || '').toLowerCase().trim();
         const targetCt = String(ctx.certType || '').toLowerCase().trim();
+        if (ct.includes('crane') && targetCt.includes('crane') && (ct.includes('eval') !== targetCt.includes('eval'))) {
+          return false;
+        }
         return ct === targetCt || ct.includes(targetCt) || targetCt.includes(ct);
       });
       if (match) {

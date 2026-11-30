@@ -351,7 +351,9 @@ class PreviousEmployeesEngine {
         const job = this.extractRowValue(r, headers, ['Job Number', 'Job #', 'Job', 'Crew', 'Crew #']);
         const hireDate = this.extractRowValue(r, headers, ['Hire Date', 'Hire', 'Start Date']);
         const lastDay = this.extractRowValue(r, headers, ['Last Day', 'Term Date', 'Termination Date', 'End Date', 'Departure Date']);
-        const lastReason = this.extractRowValue(r, headers, ['Last Day Reason', 'Reason', 'Notes', 'Details', 'Comments']);
+        const explicitReason = this.extractRowValue(r, headers, ['Last Day Reason', 'Reason']);
+        const histNotes = this.extractRowValue(r, headers, ['Notes', 'Details', 'Comments']);
+        const lastReason = explicitReason || histNotes;
 
         if (!prevMap.has(norm)) {
           prevMap.set(norm, {
@@ -362,6 +364,8 @@ class PreviousEmployeesEngine {
             hireDate: hireDate || '',
             lastDay: lastDay || dateStr || '',
             lastReason: lastReason || eventType || 'Departed',
+            _hasExplicitLastDay: Boolean(lastDay),
+            _hasExplicitReason: Boolean(explicitReason),
             historyEvents: [],
             unreturnedGloves: [],
             unreturnedSleeves: [],
@@ -373,8 +377,16 @@ class PreviousEmployeesEngine {
         if (physLoc && (!entry.lastLocation || entry.lastLocation === 'Unknown')) entry.lastLocation = physLoc;
         if (job && entry.lastJob === 'N/A') entry.lastJob = job;
         if (hireDate && !entry.hireDate) entry.hireDate = hireDate;
-        if (lastDay && !entry.lastDay) entry.lastDay = lastDay;
-        if (lastReason && (!entry.lastReason || entry.lastReason === 'Departed')) entry.lastReason = lastReason;
+        if (lastDay && (!entry.lastDay || !entry._hasExplicitLastDay)) {
+          entry.lastDay = lastDay;
+          entry._hasExplicitLastDay = true;
+        }
+        if (explicitReason && (!entry.lastReason || entry.lastReason === 'Departed' || !entry._hasExplicitReason)) {
+          entry.lastReason = explicitReason;
+          entry._hasExplicitReason = true;
+        } else if (lastReason && (!entry.lastReason || entry.lastReason === 'Departed')) {
+          entry.lastReason = lastReason;
+        }
 
         if (dateStr || eventType) {
           entry.historyEvents.push({
@@ -382,7 +394,7 @@ class PreviousEmployeesEngine {
             eventType: eventType || 'History Event',
             location: loc,
             jobNumber: job,
-            notes: lastReason
+            notes: histNotes || lastReason
           });
         }
       });
@@ -560,9 +572,26 @@ class PreviousEmployeesEngine {
       });
     }
 
-    // 6. Resolve final physical location for all former employees
+    // 6. Resolve final physical location and last job for all former employees
     const jobTrackingTable = snap.tables['job_tracking'];
     for (const entry of prevMap.values()) {
+      // Recover lastJob from history event notes (e.g. "Prior Crew: 021-27.2" or "Job #: 021-27.2") if missing
+      if ((!entry.lastJob || entry.lastJob === 'N/A') && entry.historyEvents && entry.historyEvents.length > 0) {
+        for (const ev of entry.historyEvents) {
+          if (ev.jobNumber && ev.jobNumber !== 'N/A') {
+            entry.lastJob = ev.jobNumber;
+            break;
+          }
+          if (ev.notes) {
+            const jm = ev.notes.match(/(?:Prior\s+Crew|Job\s*#?)\s*:\s*([0-9]{2,4}-[0-9]{2}(?:\.[0-9]+)?)/i);
+            if (jm && jm[1]) {
+              entry.lastJob = jm[1].trim();
+              break;
+            }
+          }
+        }
+      }
+
       let resolvedLoc = this.getPhysicalLocation(entry.lastLocation);
 
       // Fallback 1: Resolve from entry.lastJob via job_tracking
@@ -588,7 +617,7 @@ class PreviousEmployeesEngine {
             }
           }
           if (ev.notes) {
-            const m = ev.notes.match(/Location:\s*(?:[A-Za-z\s]+?\s*→\s*)?([A-Za-z\s]+?)(?:\.|\;|$)/i);
+            const m = ev.notes.match(/Location:\s*(?:[A-Za-z\s]+?\s*→\s*)?([A-Za-z\s]+?)(?:\.|;|,|$)/i);
             if (m) {
               const notePhys = this.getPhysicalLocation(m[1]);
               if (notePhys) {
