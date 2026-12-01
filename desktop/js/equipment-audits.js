@@ -913,6 +913,29 @@ END $$;`;
   // ---------------------------------------------------------------------------
   // Create Campaign / Audit Links Modal
   // ---------------------------------------------------------------------------
+  getDefaultAuditInstructions() {
+    return [
+      '• Unnumbered equipment (grounds, hot sticks, blankets, etc.): Type NA in the item # box — the form auto-numbers NA1, NA2... and Safety will assign an NA-### ID.',
+      '• Missing test/cal date: Tap "None (No Sticker)" so Safety knows it needs a changeout.',
+      '• Offline use: Open this link once while you have cell service or Wi-Fi before heading out of reception.',
+      '• Browser & device: Use regular Safari or Chrome (not Private/Incognito mode) and stay on the same phone/iPad until synced.',
+      '• Confirm upload: Submitting offline queues your audit — once back in service, check for the green ✅ "Equipment Audit Submitted" screen (reopen this link if you closed the browser).'
+    ].join('\n');
+  }
+
+  resetCreateModalInstructions() {
+    const el = document.getElementById('eq-audit-notes');
+    if (el) el.value = this.getDefaultAuditInstructions();
+  }
+
+  clearCreateModalInstructions() {
+    const el = document.getElementById('eq-audit-notes');
+    if (el) {
+      el.value = '';
+      el.focus();
+    }
+  }
+
   openCreateCampaignModal() {
     const existing = document.getElementById('eq-audit-create-modal');
     if (existing) existing.remove();
@@ -959,8 +982,15 @@ END $$;`;
             </div>
           </div>
           <div style="flex-shrink:0;">
-            <label style="display:block;font-size:11.5px;font-weight:700;color:#94a3b8;margin-bottom:4px;">OPTIONAL INSTRUCTIONS SHOWN AT TOP OF AUDIT FORM</label>
-            <input type="text" id="eq-audit-notes" class="sheet-search" style="width:100%;font-size:12.5px;" placeholder="e.g., Please check all trucks and personal bags for rubber, blankets, grounds, sticks, testers, and AEDs.">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+              <label for="eq-audit-notes" style="display:block;font-size:11.5px;font-weight:700;color:#94a3b8;margin:0;">OPTIONAL INSTRUCTIONS SHOWN AT TOP OF AUDIT FORM</label>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-secondary" style="font-size:10.5px;padding:2px 8px;" onclick="window.equipmentAuditsEngine.resetCreateModalInstructions()">↺ Reset Default</button>
+                <button type="button" class="btn btn-secondary" style="font-size:10.5px;padding:2px 8px;" onclick="window.equipmentAuditsEngine.clearCreateModalInstructions()">✕ Clear</button>
+              </div>
+            </div>
+            <textarea id="eq-audit-notes" class="sheet-search" rows="4" style="width:100%;font-size:12px;line-height:1.45;resize:vertical;font-family:inherit;" placeholder="Optional instructions (standard offline, NA-###, and missing-sticker tips are also built into the form)...">${this.escapeHtml(this.getDefaultAuditInstructions())}</textarea>
+            <div style="font-size:10.5px;color:#64748b;margin-top:3px;">Shown in a collapsible card at the top of the Audit Form (stays visible offline) and included in audit emails.</div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;flex-shrink:0;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -1273,7 +1303,7 @@ END $$;`;
       });
     } else {
       const firstName = String(req.foreman_name || '').split(' ')[0] || 'there';
-      const msg = `Hi ${firstName}, please fill out your crew equipment inventory audit using your personal link (saves progress automatically, works on iPad or phone): ${url}`;
+      const msg = `Hi ${firstName}, please complete your crew equipment inventory audit using your personal link: ${url} — Open once in regular Safari or Chrome (not Private mode) while you have cell service or Wi-Fi; after that it saves automatically and works offline.`;
       const cleanPhone = String(req.foreman_phone || '').replace(/[^0-9]/g, '');
       window.location.href = `sms:${cleanPhone.length === 10 ? '1' + cleanPhone : cleanPhone}?body=${encodeURIComponent(msg)}`;
       this.markRequestSent(requestId, 'sms');
@@ -1340,9 +1370,9 @@ END $$;`;
         '',
         url,
         '',
-        'You do not need to download any app or log in — it opens right in Safari or Chrome on your iPad or phone. Your progress saves automatically so you can pause and come back to the same link over multiple days, even in areas without reception once opened.',
+        'No app download or login needed — open this link once in regular Safari or Chrome (not Private/Incognito mode) while you have cell service or Wi-Fi. After it loads once, your progress saves automatically on that device and works offline. If you submit offline, reopen the link once back in service to confirm the green submitted screen.',
         dueStr ? `\nPlease submit by ${dueStr}.` : '',
-        req.notes ? `\nNote: ${req.notes}` : '',
+        req.notes ? `\nInstructions:\n${req.notes}` : '',
         '',
         'Thank you!'
       ].join('\n');

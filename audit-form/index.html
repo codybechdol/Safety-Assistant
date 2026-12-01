@@ -37,8 +37,17 @@
           </div>
         </div>
 
-        <!-- Optional Notice Banner (Offline / Reopened / Custom Instructions) -->
+        <!-- Optional Notice Banner (Offline / Reopened / Queued) -->
         <div id="notice-banner" class="notice-banner hidden"></div>
+
+        <!-- Collapsible Audit Instructions & Field Tips (Always Available Online & Offline) -->
+        <details id="instructions-card" class="instructions-card" open>
+          <summary class="instructions-summary">
+            <span class="instructions-summary-title">📋 Audit Instructions &amp; Field Tips</span>
+            <span class="instructions-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div id="instructions-body" class="instructions-body"></div>
+        </details>
       </header>
 
       <!-- Category Navigation Strip -->

@@ -219,6 +219,86 @@ html, body {
   color: #dbeafe;
 }
 
+/* Collapsible Audit Instructions & Field Tips Card */
+.instructions-card {
+  max-width: 900px;
+  margin: 10px auto 0 auto;
+  border-radius: var(--radius-sm);
+  background: rgba(30, 58, 138, 0.34);
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  color: #e2e8f0;
+  overflow: hidden;
+}
+
+.instructions-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 700;
+  color: #bfdbfe;
+}
+
+.instructions-summary::-webkit-details-marker {
+  display: none;
+}
+
+.instructions-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.instructions-chevron {
+  font-size: 14px;
+  line-height: 1;
+  transition: transform 0.16s ease;
+  color: #93c5fd;
+}
+
+.instructions-card:not([open]) .instructions-chevron {
+  transform: rotate(-90deg);
+}
+
+.instructions-body {
+  padding: 0 12px 11px 12px;
+  border-top: 1px solid rgba(96, 165, 250, 0.22);
+  font-size: 13px;
+  line-height: 1.48;
+  color: #e2e8f0;
+}
+
+.instructions-custom-note {
+  margin: 9px 0 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.22);
+  border: 1px solid rgba(147, 197, 253, 0.35);
+  color: #eff6ff;
+  font-size: 13px;
+}
+
+.instructions-list {
+  margin: 8px 0 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.instructions-list li {
+  color: #dbeafe;
+}
+
+.instructions-list li strong {
+  color: #ffffff;
+}
+
 /* Category Tab Strip */
 .category-bar {
   position: sticky;

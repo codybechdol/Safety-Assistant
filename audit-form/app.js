@@ -425,9 +425,6 @@
       if (state.pendingSubmit) {
         messages.push('Your completed audit is queued on this device and will submit automatically once internet returns.');
       }
-      if (state.request && state.request.notes && online && !state.pendingSubmit) {
-        messages.push(`Note from Safety: ${state.request.notes}`);
-      }
 
       if (messages.length > 0) {
         banner.textContent = messages.join(' ');
@@ -435,6 +432,84 @@
       } else {
         banner.classList.add('hidden');
       }
+    }
+  }
+
+  const STANDARD_AUDIT_INSTRUCTIONS = [
+    'Unnumbered equipment (grounds, hot sticks, blankets, etc.): Type NA in the item # box — the form auto-numbers NA1, NA2... and Safety will assign an NA-### ID.',
+    'Missing test/cal date: Tap "None (No Sticker)" so Safety knows it needs a changeout.',
+    'Offline use: Open this link once while you have cell service or Wi-Fi before heading out of reception.',
+    'Browser & device: Use regular Safari or Chrome (not Private/Incognito mode) and stay on the same phone/iPad until synced.',
+    'Confirm upload: Submitting offline queues your audit — once back in service, check for the green ✅ "Equipment Audit Submitted" screen (reopen this link if you closed the browser).'
+  ];
+
+  function formatInstructionLineHtml(rawLine) {
+    const clean = String(rawLine || '').replace(/^\s*(?:[•*-]|–|—)\s+/, '').trim();
+    if (!clean) return '';
+    const colonIdx = clean.indexOf(':');
+    if (colonIdx > 0 && colonIdx <= 65 && !/^https?$/i.test(clean.slice(0, colonIdx))) {
+      const head = clean.slice(0, colonIdx + 1);
+      const rest = clean.slice(colonIdx + 1);
+      return `<strong>${escapeHtml(head)}</strong>${escapeHtml(rest)}`;
+    }
+    return escapeHtml(clean);
+  }
+
+  function renderInstructionsCard() {
+    const card = document.getElementById('instructions-card');
+    const body = document.getElementById('instructions-body');
+    if (!card || !body) return;
+
+    const rawNotes = String((state.request && state.request.notes) || '').trim();
+    const noteLines = rawNotes
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    // If campaign notes already contain the standard multi-line instructions (e.g. from the pre-filled modal),
+    // render them directly to avoid duplication. Otherwise show any custom note above the built-in standard tips.
+    const notesIncludeStandard = noteLines.length >= 2 && /unnumbered|na-###|auto-numbers|offline/i.test(rawNotes);
+
+    let html = '';
+    if (notesIncludeStandard) {
+      const leadLines = [];
+      const bulletLines = [];
+      noteLines.forEach((line) => {
+        if (/^[•*-]\s+/.test(line) || bulletLines.length > 0) {
+          bulletLines.push(line);
+        } else {
+          leadLines.push(line);
+        }
+      });
+      if (leadLines.length > 0) {
+        html += `<div class="instructions-custom-note">${leadLines.map((l) => formatInstructionLineHtml(l)).join('<br>')}</div>`;
+      }
+      if (bulletLines.length > 0) {
+        html += `<ul class="instructions-list">${bulletLines.map((l) => `<li>${formatInstructionLineHtml(l)}</li>`).join('')}</ul>`;
+      }
+    } else {
+      if (noteLines.length > 0) {
+        html += `<div class="instructions-custom-note"><strong>Note from Safety:</strong> ${noteLines.map((l) => escapeHtml(l)).join('<br>')}</div>`;
+      }
+      html += `<ul class="instructions-list">${STANDARD_AUDIT_INSTRUCTIONS.map((l) => `<li>${formatInstructionLineHtml(l)}</li>`).join('')}</ul>`;
+    }
+
+    body.innerHTML = html;
+
+    // Remember user's expand/collapse choice per audit token (expanded by default on first open)
+    try {
+      const savedCollapsed = localStorage.getItem(storageKey('instr_collapsed'));
+      card.open = savedCollapsed !== '1';
+    } catch {
+      card.open = true;
+    }
+    if (!card.dataset.wired) {
+      card.dataset.wired = '1';
+      card.addEventListener('toggle', () => {
+        try {
+          localStorage.setItem(storageKey('instr_collapsed'), card.open ? '0' : '1');
+        } catch { /* ignore */ }
+      });
     }
   }
 
@@ -2174,6 +2249,8 @@
     document.getElementById('hdr-meta').innerHTML = chips
       .map((c) => `<span class="meta-chip">${escapeHtml(c)}</span>`)
       .join('');
+
+    renderInstructionsCard();
   }
 
   function openAuditWorkspace() {

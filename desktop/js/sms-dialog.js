@@ -693,7 +693,7 @@ Please let me know so we can get this updated. Thanks!`;
     if (cleanPhone.length === 10) cleanPhone = '1' + cleanPhone;
 
     const dueStr = req.expires_at ? new Date(req.expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-    const defaultMsg = `Hi ${firstName}, please complete your Crew Equipment Inventory Audit for Job ${req.job_number || 'your crew'} using your personal link:\n\n${auditUrl}\n\nNo app download or login needed — opens right on your iPad or phone and saves progress automatically across days (works offline once opened).${dueStr ? ` Please submit by ${dueStr}.` : ''} Thanks!`;
+    const defaultMsg = `Hi ${firstName}, please complete your Crew Equipment Inventory Audit for Job ${req.job_number || 'your crew'} using your personal link:\n\n${auditUrl}\n\nNo app download or login needed — open this link once in regular Safari or Chrome (not Private mode) while you have cell service or Wi-Fi; after that it saves automatically and works offline. If you submit offline, reopen the link once back in service to confirm the green submitted screen.${dueStr ? ` Please submit by ${dueStr}.` : ''} Thanks!`;
 
     this.currentContext = {
       type: 'equipment_audit',

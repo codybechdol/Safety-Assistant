@@ -74330,6 +74330,26 @@ function sendEquipmentAuditEmail(payload) {
 
     const subject = `Equipment Inventory Audit${jobNumber ? ` — Job ${jobNumber}` : ''}`;
 
+    const formatNoteLineHtml = (line) => {
+      const clean = String(line || '').replace(/^\s*(?:[•*-]|–|—)\s+/, '').trim();
+      if (!clean) return '';
+      const colonIdx = clean.indexOf(':');
+      if (colonIdx > 0 && colonIdx <= 65 && !/^https?$/i.test(clean.slice(0, colonIdx))) {
+        return `<strong>${esc(clean.slice(0, colonIdx + 1))}</strong>${esc(clean.slice(colonIdx + 1))}`;
+      }
+      return esc(clean);
+    };
+
+    const noteLines = notes ? notes.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+    const notesBlockHtml = noteLines.length > 1
+      ? `<div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 12px 14px; margin: 14px 0; font-size: 13.5px; color: #1e3a8a;">
+          <div style="font-weight: 700; margin-bottom: 6px;">📋 Instructions &amp; Field Tips:</div>
+          <ul style="margin: 0; padding-left: 18px;">${noteLines.map((l) => `<li style="margin-bottom: 4px;">${formatNoteLineHtml(l)}</li>`).join('')}</ul>
+        </div>`
+      : (noteLines.length === 1
+        ? `<div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px 14px; margin: 14px 0; font-size: 13.5px; color: #1e3a8a;"><strong>Note:</strong> ${esc(noteLines[0])}</div>`
+        : '');
+
     const plainBody = [
       `Hi ${firstName},`,
       '',
@@ -74338,11 +74358,12 @@ function sendEquipmentAuditEmail(payload) {
       auditUrl,
       '',
       'How it works:',
-      '- No app download or login needed — opens directly in Safari or Chrome on your iPad or phone.',
-      '- Enter all rubber and line equipment currently on your crew (Gloves, Sleeves, Blankets, MACKs, HV Testers, Phasing Sets, AED, Grounds, and Hot Sticks).',
-      '- Your progress saves automatically so you can pause and return to this same link over multiple days, even in areas without reception once opened.',
+      '- No app download or login needed — open this link in regular Safari or Chrome (not Private/Incognito mode) on your iPad or phone.',
+      '- Open once while you have cell service or Wi-Fi — after it loads once, your progress saves automatically on that device and works offline in dead zones.',
+      '- If you submit offline, reopen this same link once back in service to confirm the green "Equipment Audit Submitted" screen.',
+      '- Enter all equipment currently on your crew (Gloves, Sleeves, Blankets, MACKs, HV Testers, Phasing Sets, AED, Grounds, Hot Sticks, Fire Extinguishers, and 1st Aid Kits).',
       dueDate ? `\nPlease submit by ${dueDate}.` : '',
-      notes ? `\nNote: ${notes}` : '',
+      notes ? `\nInstructions:\n${notes}` : '',
       '',
       'Thank you!'
     ].join('\n');
@@ -74356,16 +74377,16 @@ function sendEquipmentAuditEmail(payload) {
         </div>
         <div style="background: #ffffff; border: 1px solid #cbd5e1; border-top: none; border-radius: 0 0 12px 12px; padding: 22px 24px;">
           <p style="margin-top: 0;">Hi ${esc(firstName)},</p>
-          <p>Please use your personal link below to submit an up-to-date inventory of the rubber and line equipment currently on your crew.</p>
-          ${notes ? `<div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px 14px; margin: 14px 0; font-size: 13.5px; color: #1e3a8a;"><strong>Note:</strong> ${esc(notes)}</div>` : ''}
+          <p>Please use your personal link below to submit an up-to-date inventory of the equipment currently on your crew.</p>
+          ${notesBlockHtml}
           <div style="text-align: center; margin: 24px 0;">
             <a href="${esc(auditUrl)}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 16px; padding: 14px 28px; border-radius: 10px;">
               Open Equipment Audit Form
             </a>
           </div>
           <ul style="font-size: 13.5px; color: #475569; padding-left: 20px;">
-            <li><strong>No download or login required</strong> — opens straight in Safari or Chrome on your iPad or phone.</li>
-            <li><strong>Multi-day &amp; offline friendly</strong> — open the link once with service, and your entries auto-save so you can finish over multiple days even in dead zones.</li>
+            <li><strong>Open once while in service</strong> — tap the button in regular Safari or Chrome (not Private/Incognito mode) while you have cell service or Wi-Fi; after that it saves automatically and works offline in dead zones.</li>
+            <li><strong>Confirm upload when back in service</strong> — if you submit offline, reopen this link in service to verify the green ✅ submitted screen.</li>
             ${dueDate ? `<li><strong>Target due date:</strong> ${esc(dueDate)}</li>` : ''}
           </ul>
           <p style="font-size: 12px; color: #64748b; margin-top: 18px; word-break: break-all;">
