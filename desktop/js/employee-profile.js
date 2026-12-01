@@ -3174,6 +3174,9 @@ class EmployeeProfileEngine {
     if (matchedRow) {
       matchedRow['Size'] = cleanSize;
       matchedRow['Pick List Item #'] = pickedItemNum;
+      ['Pick List Glove #', 'Pick List Sleeve #', 'Pick List Blanket #', 'Pick List MACK #'].forEach(k => {
+        if (k in matchedRow) matchedRow[k] = pickedItemNum;
+      });
       matchedRow['Status'] = pickStatus;
       if (pickListItemData) {
         matchedRow['Stage 1 Pick Status'] = pickListItemData['Status'] || 'On Shelf';

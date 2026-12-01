@@ -354,8 +354,16 @@ class LocalDatabase {
           }
         }
       }
+      this._lastHealDirtyTables = [];
       this.normalizeSnapshot(this.snapshot);
       this._lastSyncedStateSignature = this._computeSyncedStateSignature(this.snapshot);
+      if (Array.isArray(this._lastHealDirtyTables) && this._lastHealDirtyTables.length > 0) {
+        this.markTableDirty(this._lastHealDirtyTables);
+        this._lastHealDirtyTables = [];
+        setTimeout(() => {
+          this.persistSnapshot(this.snapshot).catch(() => {});
+        }, 300);
+      }
     }
 
     this._invalidateIndices();
@@ -1638,6 +1646,7 @@ class LocalDatabase {
       }
     });
     this.healCrossClassSwaps(snapshot);
+    this.healStaleSwapStates(snapshot);
     return snapshot;
   }
 
@@ -1746,6 +1755,8 @@ class LocalDatabase {
             if (curClass !== pickClass) {
               console.warn(`[healCrossClassSwaps] Purging cross-class row assignment in ${swapKey}: ${r['Employee']} Current ${curNum} (Class ${curClass}) vs Pick ${pickNum} (Class ${pickClass})`);
               r['Pick List Item #'] = '—';
+              if ('Pick List Glove #' in r) r['Pick List Glove #'] = '—';
+              if ('Pick List Sleeve #' in r) r['Pick List Sleeve #'] = '—';
               r['Status'] = 'Need to Purchase ❌';
               r['Picked'] = false;
               r._manualPick = false;
@@ -1755,6 +1766,344 @@ class LocalDatabase {
         });
       }
     });
+  }
+
+  /**
+   * Self-heals swap tables, manualPicks, scheduled_swaps, and dismissed_swaps on snapshot load:
+   * 1. Syncs drifted Pick List column aliases (e.g., Pick List Sleeve # vs Pick List Item #).
+   * 2. Purges phantom New Assignment rows/manualPicks claiming Ready For Delivery while the item is unstaged On Shelf.
+   * 3. Synchronizes cached Trip Planner scheduled_swaps with live swap rows and prunes unstaged ghost cards.
+   * 4. Clears stale dismissed_swaps flags on active, uncompleted scheduled swaps.
+   */
+  healStaleSwapStates(snapshot) {
+    if (!snapshot || !snapshot.tables) return;
+
+    const dirtyTables = new Set();
+    const parseClass = (c) => {
+      if (c === undefined || c === null || c === '') return null;
+      const m = String(c).match(/\d+/);
+      return m ? parseInt(m[0], 10) : null;
+    };
+    const normalizeEmp = (name) => String(name || '')
+      .replace(/\s*\((?:prev\s*emp|previous\s*employee|former\s*worker|former\s*employee|vacation|light\s*duty|leave|medical|worker'?s\s*comp)\)/gi, '')
+      .trim()
+      .toLowerCase();
+    const isUnstagedOnShelf = (invItem) => {
+      if (!invItem) return false;
+      const st = String(invItem['Status'] || '').trim().toLowerCase();
+      const asg = String(invItem['Assigned To'] || '').trim().toLowerCase();
+      const pf = String(invItem['Picked For'] || '').trim();
+      return ['on shelf', 'in stock', 'available'].includes(st) && !pf && !asg.includes('packed for delivery');
+    };
+    const pickAliasKeys = [
+      'Pick List Glove #', 'Pick List Sleeve #', 'Pick List Blanket #',
+      'Pick List MACK #', 'Pick List HV Tester #', 'Pick List Phasing Set #',
+      'Pick List AED #', 'Pick List Serial #'
+    ];
+
+    // 1. Sync drifted Pick List aliases across all swap tables (only when an alias diverges from Pick List Item #)
+    Object.keys(snapshot.tables).forEach(tKey => {
+      if (!tKey.endsWith('_swaps')) return;
+      const tbl = snapshot.tables[tKey];
+      if (!tbl || !Array.isArray(tbl.rows)) return;
+      const isStandardGrid = tKey === 'glove_swaps' || tKey === 'sleeve_swaps' || tKey === 'blanket_swaps' || tKey === 'mack_swaps';
+      const pickCol = tKey.includes('mack') ? 8 : 6;
+      tbl.rows.forEach(r => {
+        if (!r) return;
+        const gRow = (isStandardGrid && r._rowIdx && Array.isArray(tbl.rawGrid) && tbl.rawGrid[r._rowIdx - 1]) ? tbl.rawGrid[r._rowIdx - 1] : null;
+        const gridPick = (gRow && gRow.length > pickCol) ? String(gRow[pickCol] || '').trim() : '';
+        const authPick = String(r['Pick List Item #'] || gridPick || '').trim();
+        if (!authPick) return;
+        if (String(r['Pick List Item #'] || '').trim() !== authPick) {
+          r['Pick List Item #'] = authPick;
+          dirtyTables.add(tKey);
+        }
+        pickAliasKeys.forEach(ak => {
+          if (ak in r && String(r[ak] || '').trim() !== authPick) {
+            r[ak] = authPick;
+            dirtyTables.add(tKey);
+          }
+        });
+      });
+    });
+
+    // 2. Build inventory indices & active (employee, class) sets for Gloves & Sleeves
+    const rubberPairs = [
+      { swapKey: 'glove_swaps', invKey: 'gloves' },
+      { swapKey: 'sleeve_swaps', invKey: 'sleeves' }
+    ];
+    const invMaps = {};
+    const activeEmpClassesBySwap = {};
+
+    let localManualPicks = null;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const stored = localStorage.getItem('sa_manual_picks');
+        if (stored) localManualPicks = JSON.parse(stored);
+      } catch { /* ignore */ }
+    }
+    let manualPicksChanged = false;
+
+    rubberPairs.forEach(({ swapKey, invKey }) => {
+      const invTable = snapshot.tables[invKey];
+      const swapTable = snapshot.tables[swapKey];
+      const invMap = {};
+      const activeEmpClasses = new Set();
+
+      if (invTable && Array.isArray(invTable.rows)) {
+        invTable.rows.forEach(it => {
+          const num = String(it['Item #'] || it['Glove'] || it['Sleeve'] || it['ESL ID'] || '').trim().toLowerCase();
+          if (num) invMap[num] = it;
+
+          const stL = String(it['Status'] || '').trim().toLowerCase();
+          if (['on shelf', 'available', 'in stock', 'in testing', 'packed for testing', 'ready for test', 'packed for delivery', 'ready for delivery', 'lost', 'destroyed', 'failed rubber', 'not repairable', 'retired', 'out of service'].includes(stL)) {
+            return;
+          }
+          const asgL = normalizeEmp(it['Assigned To']);
+          const cls = parseClass(it['Class'] ?? it['Rubber Class']);
+          if (asgL && cls !== null) {
+            activeEmpClasses.add(`${asgL}|${cls}`);
+          }
+        });
+      }
+      invMaps[swapKey] = invMap;
+      activeEmpClassesBySwap[swapKey] = activeEmpClasses;
+
+      // 2a. Clean phantom staged New Assignment entries in manualPicks (snapshot + localStorage)
+      const purgePhantomManualPicks = (mpObj) => {
+        if (!mpObj || typeof mpObj !== 'object') return false;
+        let changed = false;
+        for (const [k, v] of Object.entries(mpObj)) {
+          if (!v || !v.pickListNum || v.pickListNum === '—' || v.pickListNum === '-') continue;
+          const stL = String(v.status || '').toLowerCase();
+          if (stL.includes('delivered')) continue;
+          const curClean = String(v.currentItemNum || '').trim();
+          if (curClean) continue;
+          const invItem = invMap[String(v.pickListNum).trim().toLowerCase()];
+          if (!invItem || !isUnstagedOnShelf(invItem)) continue;
+
+          const claimsStaged = Boolean(v.isPicked || stL.includes('ready for delivery'));
+          if (claimsStaged) {
+            console.warn(`[healStaleSwapStates] Purging phantom unstaged New Assignment manualPick in ${swapKey}: ${k} (#${v.pickListNum} is On Shelf)`);
+            delete mpObj[k];
+            changed = true;
+          }
+        }
+        return changed;
+      };
+
+      if (snapshot.manualPicks && snapshot.manualPicks[swapKey]) {
+        if (purgePhantomManualPicks(snapshot.manualPicks[swapKey])) {
+          manualPicksChanged = true;
+        }
+      }
+      if (localManualPicks && localManualPicks[swapKey]) {
+        if (purgePhantomManualPicks(localManualPicks[swapKey])) {
+          manualPicksChanged = true;
+        }
+      }
+
+      // 2b. Clean phantom staged New Assignment rows in swapTable (rows + rawGrid)
+      if (swapTable && Array.isArray(swapTable.rows)) {
+        const gridIndicesToRemove = [];
+        let modifiedTableInPlace = false;
+
+        swapTable.rows.forEach(r => {
+          if (!r) return;
+          const dateChanged = String(r['Date Changed'] || r['Delivered Date'] || '').trim();
+          const stL = String(r['Status'] || '').toLowerCase();
+          const dlU = String(r['Days Left'] || '').toUpperCase();
+          if (dateChanged || stL.includes('delivered') || stL.includes('return to shelf') || dlU.includes('PREV')) return;
+
+          const curClean = String(r['Current Glove #'] || r['Current Sleeve #'] || r['Current Item #'] || '').trim();
+          if (curClean && curClean !== '—' && curClean !== '-') return;
+
+          const pickClean = String(r['Pick List Item #'] || '').trim();
+          const claimsStaged = Boolean(r['Picked'] === true || String(r['Picked'] || '').trim().toUpperCase() === 'TRUE' || stL.includes('ready for delivery'));
+          if (!claimsStaged || !pickClean || pickClean === '—' || pickClean === '-') return;
+
+          const invItem = invMap[pickClean.toLowerCase()];
+          if (!invItem || !isUnstagedOnShelf(invItem)) return;
+
+          const empL = normalizeEmp(r['Employee']);
+          const cls = parseClass(invItem['Class'] ?? invItem['Rubber Class']);
+
+          if (empL && cls !== null && activeEmpClasses.has(`${empL}|${cls}`)) {
+            // Employee already has an active item in this class AND this pick item is unstaged On Shelf -> ghost row
+            const gIdx = (typeof r._rowIdx === 'number') ? (r._rowIdx - 1) : -1;
+            if (gIdx > 0 && Array.isArray(swapTable.rawGrid) && swapTable.rawGrid[gIdx]) {
+              const gEmp = normalizeEmp(swapTable.rawGrid[gIdx][0]);
+              const gPick = String(swapTable.rawGrid[gIdx][6] || '').trim();
+              if (gEmp === empL && gPick === pickClean) {
+                console.warn(`[healStaleSwapStates] Removing phantom New Assignment row from ${swapKey}: ${r['Employee']} Class ${cls} #${pickClean} (On Shelf)`);
+                gridIndicesToRemove.push(gIdx);
+              }
+            }
+          } else {
+            // Employee genuinely has no item in this class; simply un-stage the false Ready For Delivery flag
+            r['Picked'] = false;
+            r['Status'] = 'Needs Equipment';
+            const gIdx = (typeof r._rowIdx === 'number') ? (r._rowIdx - 1) : -1;
+            if (gIdx > 0 && Array.isArray(swapTable.rawGrid) && swapTable.rawGrid[gIdx]) {
+              swapTable.rawGrid[gIdx][7] = 'Needs Equipment';
+              swapTable.rawGrid[gIdx][8] = false;
+            }
+            modifiedTableInPlace = true;
+          }
+        });
+
+        if (gridIndicesToRemove.length > 0) {
+          const uniqueSortedDesc = [...new Set(gridIndicesToRemove)].sort((a, b) => b - a);
+          uniqueSortedDesc.forEach(idx => swapTable.rawGrid.splice(idx, 1));
+          this.reconstructSwapRowsFromRawGrid(swapTable, swapKey);
+          dirtyTables.add(swapKey);
+        } else if (modifiedTableInPlace) {
+          dirtyTables.add(swapKey);
+        }
+      }
+    });
+
+    if (manualPicksChanged) {
+      dirtyTables.add('__configs__');
+      if (typeof localStorage !== 'undefined') {
+        try {
+          const merged = Object.assign({}, localManualPicks || {}, snapshot.manualPicks || {});
+          localStorage.setItem('sa_manual_picks', JSON.stringify(merged));
+        } catch { /* ignore */ }
+      }
+    }
+
+    // 3. Heal configs.scheduled_swaps & configs.dismissed_swaps
+    if (snapshot.configs && typeof snapshot.configs === 'object') {
+      const sched = snapshot.configs.scheduled_swaps;
+      const dismissed = snapshot.configs.dismissed_swaps;
+      let schedChanged = false;
+      let dismissedChanged = false;
+
+      if (sched && typeof sched === 'object') {
+        for (const sKey of Object.keys(sched)) {
+          const entry = sched[sKey];
+          if (!entry || typeof entry !== 'object' || entry.completed) continue;
+          const sw = entry.swap;
+          if (!sw || sw.isReclaim) continue;
+
+          const tKey = String(sw.tableKey || sKey.split('|')[0] || '').trim().toLowerCase();
+          if (tKey !== 'glove_swaps' && tKey !== 'sleeve_swaps') continue;
+
+          const swapTable = snapshot.tables[tKey];
+          const invMap = invMaps[tKey] || {};
+          const empL = normalizeEmp(entry.employeeName || sw.employeeName);
+          const curClean = String(sw.currentItem || '').trim().toLowerCase();
+          const pickClean = String(sw.pickItem || '').trim().toLowerCase();
+
+          let matchedLivePickedRow = null;
+          if (swapTable && Array.isArray(swapTable.rows)) {
+            matchedLivePickedRow = swapTable.rows.find(r => {
+              if (!r) return false;
+              const dc = String(r['Date Changed'] || r['Delivered Date'] || '').trim();
+              const stL = String(r['Status'] || '').toLowerCase();
+              if (dc || stL.includes('delivered')) return false;
+              const isPicked = Boolean(r['Picked'] === true || String(r['Picked'] || '').trim().toUpperCase() === 'TRUE' || stL.includes('ready for delivery'));
+              if (!isPicked) return false;
+
+              if (normalizeEmp(r['Employee']) !== empL) return false;
+              const rCur = String(r['Current Glove #'] || r['Current Sleeve #'] || r['Current Item #'] || '').trim().toLowerCase();
+              const rPick = String(r['Pick List Item #'] || '').trim().toLowerCase();
+              if (curClean) return rCur === curClean;
+              return (!rCur || rCur === '—' || rCur === '-') && (!pickClean || rPick === pickClean);
+            }) || null;
+          }
+
+          if (matchedLivePickedRow) {
+            const livePick = String(matchedLivePickedRow['Pick List Item #'] || '').trim();
+            if (livePick && livePick !== '—' && livePick !== '-' && livePick !== String(sw.pickItem || '').trim()) {
+              console.warn(`[healStaleSwapStates] Updating stale scheduled_swaps pickItem for ${sKey}: ${sw.pickItem} -> ${livePick}`);
+              sw.pickItem = livePick;
+              schedChanged = true;
+            }
+          } else if (pickClean && pickClean !== '—' && pickClean !== '-') {
+            const invItem = invMap[pickClean];
+            const isAssignedToEmp = invItem &&
+              String(invItem['Status'] || '').toLowerCase().includes('assigned') &&
+              normalizeEmp(invItem['Assigned To']) === empL;
+            if (invItem && !isAssignedToEmp && isUnstagedOnShelf(invItem)) {
+              console.warn(`[healStaleSwapStates] Removing phantom unstaged scheduled_swap ${sKey} (#${sw.pickItem} is On Shelf)`);
+              delete sched[sKey];
+              schedChanged = true;
+            }
+          }
+        }
+      }
+
+      if (dismissed && typeof dismissed === 'object' && sched && typeof sched === 'object') {
+        for (const sKey of Object.keys(dismissed)) {
+          if (!dismissed[sKey]) continue;
+          const entry = sched[sKey];
+          if (!entry || typeof entry !== 'object' || entry.completed) continue;
+          const sw = entry.swap || {};
+          const tKey = String(sw.tableKey || sKey.split('|')[0] || '').trim().toLowerCase();
+          const invMap = invMaps[tKey] || {};
+          const empL = normalizeEmp(entry.employeeName || sw.employeeName);
+          const curClean = String(sw.currentItem || '').trim().toLowerCase();
+          const pickClean = String(sw.pickItem || '').trim().toLowerCase();
+
+          // Check whether this scheduled swap is actually completed in inventory
+          let isCompletedInInv = false;
+          if (curClean && invMap[curClean]) {
+            const oldInv = invMap[curClean];
+            const oLoc = String(oldInv['Location'] || '').toLowerCase();
+            const oSt = String(oldInv['Status'] || '').toLowerCase();
+            const oAsg = String(oldInv['Assigned To'] || '').toLowerCase();
+            if (oLoc.includes('truck') && (oSt.includes('ready for test') || oAsg.includes('packed for test') || oSt.includes('in testing'))) {
+              isCompletedInInv = true;
+            }
+          }
+          if (!isCompletedInInv && pickClean && invMap[pickClean]) {
+            const newInv = invMap[pickClean];
+            if (String(newInv['Status'] || '').toLowerCase().includes('assigned') && normalizeEmp(newInv['Assigned To']) === empL) {
+              isCompletedInInv = true;
+            }
+          }
+          if (!isCompletedInInv) {
+            console.warn(`[healStaleSwapStates] Clearing stale dismissed_swaps flag for active uncompleted scheduled swap: ${sKey}`);
+            delete dismissed[sKey];
+            dismissedChanged = true;
+          }
+        }
+      }
+
+      if (schedChanged) {
+        dirtyTables.add('__configs__');
+        if (typeof localStorage !== 'undefined') {
+          try {
+            const serialized = JSON.stringify(sched);
+            localStorage.setItem('sa_trip_scheduled_swaps', serialized);
+            localStorage.setItem('TRIP_PLANNER_SCHEDULED_SWAPS', serialized);
+          } catch { /* ignore */ }
+        }
+        if (typeof window !== 'undefined' && window.tripPlanner) {
+          window.tripPlanner.scheduledSwaps = sched;
+        }
+      }
+      if (dismissedChanged) {
+        dirtyTables.add('__configs__');
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem('TRIP_PLANNER_DISMISSED_SWAPS', JSON.stringify(dismissed));
+          } catch { /* ignore */ }
+        }
+        if (typeof window !== 'undefined' && window.tripPlanner) {
+          window.tripPlanner.dismissedSwaps = dismissed;
+        }
+      }
+    }
+
+    if (dirtyTables.size > 0) {
+      if (!Array.isArray(this._lastHealDirtyTables)) this._lastHealDirtyTables = [];
+      dirtyTables.forEach(t => {
+        if (!this._lastHealDirtyTables.includes(t)) this._lastHealDirtyTables.push(t);
+      });
+    }
   }
 
   normalizeTableData(table, tableKey) {

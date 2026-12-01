@@ -111,10 +111,53 @@ class SwapGenerationEngine {
     if (this.db && typeof this.db.getManualPicks === 'function') {
       const storedPicks = this.db.getManualPicks(swapTableKey);
       if (storedPicks) {
-        Object.assign(persistentPicks, storedPicks);
-        Object.assign(manualPicks, storedPicks);
-        const curItemsByEmp = {};
+        const isRubberSwap = swapTableKey === 'glove_swaps' || swapTableKey === 'sleeve_swaps';
+        const invLookup = {};
+        if (isRubberSwap) {
+          const invTbl = this.db.getTable(swapTableKey.replace('_swaps', 's'));
+          if (invTbl && Array.isArray(invTbl.rows)) {
+            invTbl.rows.forEach(it => {
+              const n = String(it['Item #'] || it['Glove'] || it['Sleeve'] || it['ESL ID'] || '').trim().toLowerCase();
+              if (n) invLookup[n] = it;
+            });
+          }
+        }
+
         Object.entries(storedPicks).forEach(([k, val]) => {
+          if (!val) return;
+          const entry = { ...val };
+          const stL = String(entry.status || '').toLowerCase();
+          const claimsStaged = Boolean(!stL.includes('delivered') && (entry.isPicked || stL.includes('ready for delivery')));
+          const pClean = String(entry.pickListNum || '').trim().toLowerCase();
+          if (isRubberSwap && claimsStaged && pClean && pClean !== '—' && pClean !== '-') {
+            const invItem = invLookup[pClean];
+            if (invItem) {
+              const invSt = String(invItem['Status'] || '').trim().toLowerCase();
+              const invAsg = String(invItem['Assigned To'] || '').trim().toLowerCase();
+              const invPf = String(invItem['Picked For'] || '').trim();
+              const isUnstagedOnShelf = ['on shelf', 'in stock', 'available'].includes(invSt) &&
+                !invPf && !invAsg.includes('packed for delivery');
+              if (isUnstagedOnShelf) {
+                const curClean = String(entry.currentItemNum || '').trim();
+                if (!curClean) {
+                  // Phantom New Assignment claiming Ready For Delivery while item is unstaged On Shelf -> purge
+                  if (typeof this.db.clearManualPick === 'function') {
+                    this.db.clearManualPick(swapTableKey, entry.empName || k.split('|')[0], '');
+                  }
+                  return;
+                }
+                // Replacement swap whose item was returned to shelf -> downgrade staged flag
+                entry.isPicked = false;
+                entry.status = 'In Stock ✅';
+              }
+            }
+          }
+          persistentPicks[k] = entry;
+          manualPicks[k] = entry;
+        });
+
+        const curItemsByEmp = {};
+        Object.entries(persistentPicks).forEach(([k, val]) => {
           if (!val || !k.includes('|')) return;
           const empPart = k.split('|')[0];
           const curNorm = String(val.currentItemNum || '').trim().toLowerCase();
@@ -1185,7 +1228,9 @@ class SwapGenerationEngine {
             const manualStat = String(manual.status || '').toLowerCase();
             const itPickedFor = String(matchManual['Picked For'] || '').toLowerCase();
             const itAssignedTo = String(matchManual['Assigned To'] || '').toLowerCase();
-            const isPickedState = Boolean(
+            const invIsOnShelfUnstaged = ['on shelf', 'in stock', 'available'].includes(pickListStatusRaw) &&
+              !itPickedFor.trim() && !itAssignedTo.includes('packed for delivery');
+            const isPickedState = !invIsOnShelfUnstaged && Boolean(
               manual.isPicked ||
               manualStat.includes('ready for delivery') ||
               pickListStatusRaw === 'ready for delivery' ||
@@ -1503,6 +1548,21 @@ class SwapGenerationEngine {
         const res = this._resolveEmployeeFromPickedFor(mp.empName, empMap, previousEmployeeNames);
         if (!res) return;
 
+        const invAsgL = String(invMatch['Assigned To'] || '').trim().toLowerCase();
+        const invPf = String(invMatch['Picked For'] || '').trim();
+        const invIsOnShelfUnstaged = ['on shelf', 'in stock', 'available'].includes(invSt) &&
+          !invPf && !invAsgL.includes('packed for delivery');
+        const mpClaimsStaged = Boolean(mp.isPicked || String(mp.status || '').toLowerCase().includes('ready for delivery'));
+
+        // Never resurrect a phantom New Assignment if the item is unstaged On Shelf while
+        // manualPick falsely claims Ready For Delivery / Picked.
+        if (invIsOnShelfUnstaged && mpClaimsStaged) {
+          if (this.db && typeof this.db.clearManualPick === 'function') {
+            this.db.clearManualPick(swapKey, res.canonicalName, '');
+          }
+          return;
+        }
+
         const alreadyListed = classUnassigned.some(cu => cu.nameLower === res.canonicalLower && (!cu._forcedPickItemNum || cu._forcedPickItemNum === pNum));
         if (alreadyListed) return;
 
@@ -1553,18 +1613,25 @@ class SwapGenerationEngine {
             pickListStatusRaw = String(matchManual['Status'] || '').trim().toLowerCase();
             isManualSelected = true;
 
-            const isPickedState = Boolean(
+            const matchAsgL = String(matchManual['Assigned To'] || '').trim().toLowerCase();
+            const matchPf = String(matchManual['Picked For'] || '').trim();
+            const invIsOnShelfUnstaged = ['on shelf', 'in stock', 'available'].includes(pickListStatusRaw) &&
+              !matchPf && !matchAsgL.includes('packed for delivery');
+
+            const isPickedState = !invIsOnShelfUnstaged && Boolean(
               manual.isPicked ||
               String(manual.status || '').toLowerCase().includes('ready for delivery') ||
               pickListStatusRaw === 'ready for delivery' ||
-              String(matchManual['Picked For'] || '').toLowerCase().includes(empLower)
+              matchPf.toLowerCase().includes(empLower)
             );
 
             if (isPickedState) {
               isAlreadyPicked = true;
               pickListStatus = 'Ready For Delivery 🚚';
             } else {
-              pickListStatus = manual.status || 'Needs Equipment';
+              pickListStatus = (manual.status && !String(manual.status).toLowerCase().includes('ready for delivery'))
+                ? manual.status
+                : 'Needs Equipment';
             }
             assignedItemNums.add(pickListValue);
             emittedItemNums.add(pickListValue);
@@ -2121,6 +2188,7 @@ class SwapGenerationEngine {
       gr[18] = stage2DateAssigned;
       gr[19] = stage2PickedFor;
       targetRow['Pick List Item #'] = itemNum;
+      targetRow[`Pick List ${itemLabel} #`] = itemNum;
       targetRow['Status'] = pickStatus;
       targetRow['Picked'] = true;
     } else {
@@ -3098,6 +3166,8 @@ class SwapGenerationEngine {
         if (isPrevEmp || status.includes('locate') || daysLeftVal.includes('LOST')) {
           if (r['Pick List Item #'] !== '—') {
             r['Pick List Item #'] = '—';
+            if ('Pick List Glove #' in r) r['Pick List Glove #'] = '—';
+            if ('Pick List Sleeve #' in r) r['Pick List Sleeve #'] = '—';
             this.syncRowToRawGrid(swapTable, r);
             tableModified = true;
           }
@@ -3128,6 +3198,8 @@ class SwapGenerationEngine {
           if (match) {
             const newPickNum = String(match['Item #'] || match['Glove'] || match['Sleeve'] || match['ESL ID'] || '').trim();
             r['Pick List Item #'] = newPickNum;
+            if ('Pick List Glove #' in r) r['Pick List Glove #'] = newPickNum;
+            if ('Pick List Sleeve #' in r) r['Pick List Sleeve #'] = newPickNum;
             r['Status'] = 'In Stock ✅';
             assignedPicks.add(newPickNum);
             this.syncRowToRawGrid(swapTable, r);
@@ -3330,6 +3402,10 @@ class SwapGenerationEngine {
       if (row) {
         row['Picked'] = true;
         row['Status'] = 'Ready For Delivery 🚚';
+        row['Pick List Item #'] = pickNum;
+        ['Pick List Glove #', 'Pick List Sleeve #', 'Pick List Blanket #', 'Pick List MACK #', 'Pick List HV Tester #', 'Pick List Phasing Set #', 'Pick List AED #', 'Pick List Serial #'].forEach(k => {
+          if (k in row) row[k] = pickNum;
+        });
       }
       if (gridRow) {
         gridRow[7] = 'Ready For Delivery 🚚';
@@ -3349,6 +3425,10 @@ class SwapGenerationEngine {
         await this.db.recordItemHistoryEvent(invSheetName, invRow, `Packed For Delivery (${empName})`);
         await this.queueRowMutations(invKey, invRow, ['Location', 'Status', 'Assigned To', 'Date Assigned', 'Picked For']);
       }
+
+      if (window.tripPlanner && typeof window.tripPlanner.syncScheduledSwapPickItem === 'function') {
+        window.tripPlanner.syncScheduledSwapPickItem(swapSheetKey, empName, oldItemNum, '', pickNum, 'Ready For Delivery 🚚');
+      }
     } else {
       // Uncheck Picked -> Revert to On Shelf
       const isNeedsEquipRow = !oldItemNum || oldItemNum === '—' || oldItemNum === '-';
@@ -3361,7 +3441,38 @@ class SwapGenerationEngine {
         gridRow[7] = uncheckStatus;
         gridRow[8] = 'FALSE';
       }
-      this.db.saveManualPick(swapSheetKey, empName, oldItemNum, pickNum, uncheckStatus, false);
+
+      // If unchecking a New Assignment row for an employee who already holds an active item in the same rubber class,
+      // clear manualPicks instead of preserving a stale New Assignment override.
+      let empAlreadyHasSameClass = false;
+      if (isNeedsEquipRow && invRow && (invKey === 'gloves' || invKey === 'sleeves') && invTable && Array.isArray(invTable.rows)) {
+        const parseCls = (c) => {
+          const m = String(c ?? '').match(/\d+/);
+          return m ? parseInt(m[0], 10) : null;
+        };
+        const targetCls = parseCls(invRow['Class'] || invRow['Rubber Class']);
+        const empL = empName.toLowerCase();
+        if (targetCls !== null && empL) {
+          empAlreadyHasSameClass = invTable.rows.some(it => {
+            if (parseCls(it['Class'] || it['Rubber Class']) !== targetCls) return false;
+            const stL = String(it['Status'] || '').trim().toLowerCase();
+            if (['on shelf', 'available', 'in stock', 'in testing', 'packed for testing', 'ready for test', 'packed for delivery', 'ready for delivery', 'lost', 'destroyed', 'failed rubber', 'not repairable', 'retired', 'out of service'].includes(stL)) {
+              return false;
+            }
+            const asgL = String(it['Assigned To'] || '').trim().toLowerCase();
+            return asgL === empL || (typeof window !== 'undefined' && window.employeeResolver && typeof window.employeeResolver.areSameEmployee === 'function' && window.employeeResolver.areSameEmployee(asgL, empName));
+          });
+        }
+      }
+      if (empAlreadyHasSameClass && typeof this.db.clearManualPick === 'function') {
+        this.db.clearManualPick(swapSheetKey, empName, '');
+      } else {
+        this.db.saveManualPick(swapSheetKey, empName, oldItemNum, pickNum, uncheckStatus, false);
+      }
+
+      if (window.tripPlanner && typeof window.tripPlanner.removeUnpickedScheduledSwap === 'function') {
+        window.tripPlanner.removeUnpickedScheduledSwap(swapSheetKey, empName, oldItemNum, pickNum);
+      }
 
       if (invRow) {
         invRow['Location'] = 'Helena';

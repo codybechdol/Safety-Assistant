@@ -817,7 +817,7 @@ class TripPlannerApp {
       const swRow = swTable.rows.find(r => {
         const rEmp = String(r['Employee'] || r['Crew Lead / Employee'] || '').trim().toLowerCase();
         const rOld = String(r['Current Glove #'] || r['Current Sleeve #'] || r['Current Blanket #'] || r['Current MACK #'] || r['Current Item #'] || '').trim();
-        const rPick = String(r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] || r['Pick List MACK #'] || r['Pick List Item #'] || '').trim();
+        const rPick = String(r['Pick List Item #'] || r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] || r['Pick List MACK #'] || '').trim();
         const empMatch = rEmp === empName || (window.employeeResolver && typeof window.employeeResolver.areSameEmployee === 'function' && window.employeeResolver.areSameEmployee(rEmp, empName));
         if (!empMatch) return false;
         if (oldItm) return rOld === oldItm;
@@ -1085,7 +1085,7 @@ class TripPlannerApp {
           if (!empClean) return;
 
           const oldItem = String(r['Current Glove #'] || r['Current Sleeve #'] || r['Current Blanket #'] || r['Current MACK #'] || r['Current Item #'] || r['Current Item'] || r['Item #'] || '').trim();
-          const newItem = String(r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] || r['Pick List MACK #'] || r['Pick List Item #'] || r['Pick List Item'] || '').trim();
+          const newItem = String(r['Pick List Item #'] || r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] || r['Pick List MACK #'] || r['Pick List Item'] || '').trim();
           const status = String(r['Status'] || r['Stage'] || '').toLowerCase();
           const dateChanged = String(r['Date Changed'] || r['Delivered Date'] || r['Completed Date'] || '').trim();
 
@@ -5300,6 +5300,22 @@ class TripPlannerApp {
     if (payload.type === 'swap' && payload.swap) {
       const sKey = this.getSwapKey(payload.swap);
       if (sKey) {
+        if (!this.dismissedSwaps) this.dismissedSwaps = this.loadDismissedSwaps();
+        let dismissedChanged = false;
+        if (this.dismissedSwaps[sKey]) {
+          delete this.dismissedSwaps[sKey];
+          dismissedChanged = true;
+        }
+        const tKey = String(payload.swap.tableKey || 'glove_swaps').toLowerCase();
+        const empClean = this.normalizeEmpName(payload.employeeName || payload.swap.employeeName || '').toLowerCase();
+        const itmClean = String(payload.swap.currentItem || payload.swap.pickItem || '').trim().toLowerCase();
+        const compKey = `comp_${tKey}_${empClean}_${itmClean}`;
+        if (this.dismissedSwaps[compKey]) {
+          delete this.dismissedSwaps[compKey];
+          dismissedChanged = true;
+        }
+        if (dismissedChanged) this.saveDismissedSwaps();
+
         this.scheduledSwaps[sKey] = {
           dateKey,
           location: location || payload.swap.location || '',
@@ -5322,9 +5338,23 @@ class TripPlannerApp {
         this.showToast(`🚚 Scheduled ${payload.swap.type || 'glove'} swap for ${payload.employeeName || payload.swap.employeeName || 'employee'} on ${dateKey}`);
       }
     } else if ((payload.type === 'employee' || payload.type === 'swap_location' || (payload.type === 'location' && Array.isArray(payload.swaps))) && Array.isArray(payload.swaps)) {
+      if (!this.dismissedSwaps) this.dismissedSwaps = this.loadDismissedSwaps();
+      let dismissedChanged = false;
       payload.swaps.forEach(s => {
         const sKey = this.getSwapKey(s);
         if (sKey) {
+          if (this.dismissedSwaps[sKey]) {
+            delete this.dismissedSwaps[sKey];
+            dismissedChanged = true;
+          }
+          const tKey = String(s.tableKey || 'glove_swaps').toLowerCase();
+          const empClean = this.normalizeEmpName(payload.employeeName || s.employeeName || '').toLowerCase();
+          const itmClean = String(s.currentItem || s.pickItem || '').trim().toLowerCase();
+          const compKey = `comp_${tKey}_${empClean}_${itmClean}`;
+          if (this.dismissedSwaps[compKey]) {
+            delete this.dismissedSwaps[compKey];
+            dismissedChanged = true;
+          }
           this.scheduledSwaps[sKey] = {
             dateKey,
             location: location || s.location || '',
@@ -5335,6 +5365,7 @@ class TripPlannerApp {
           };
         }
       });
+      if (dismissedChanged) this.saveDismissedSwaps();
       this.saveScheduledSwaps();
       this.renderPlanner();
       this.renderPickedSwapsList();
@@ -5496,12 +5527,33 @@ class TripPlannerApp {
     if (window.currentRoleMode === 'view_only') return;
     const isCompKey = sKey && (sKey.startsWith('comp_') || sKey.includes('comp_'));
     const entry = this.scheduledSwaps ? this.scheduledSwaps[sKey] : null;
-    const isCompleted = isCompKey || !entry || (entry && (entry.completed || (entry.swap && this.isSwapAlreadyCompleted(entry.swap))));
+    const isCompleted = isCompKey ||
+      Boolean(entry && (entry.completed || (entry.swap && this.isSwapAlreadyCompleted(entry.swap))));
 
     if (isCompleted) {
       const parts = String(sKey).split('|');
       const emp = (entry && (entry.employeeName || (entry.swap && entry.swap.employeeName))) ? (entry.employeeName || entry.swap.employeeName) : (parts.length > 1 ? parts[1] : 'employee');
       this.dismissSwap(sKey, emp);
+      return;
+    }
+
+    // If an auto-harvested completed card (not in scheduledSwaps) is dismissed via ✕,
+    // verify whether it is actually completed before adding it to dismissedSwaps.
+    if (!entry) {
+      const parts = String(sKey || '').split('|');
+      if (parts.length >= 4) {
+        const probe = {
+          tableKey: parts[0],
+          employeeName: parts[1],
+          type: parts[2],
+          currentItem: parts[3],
+          pickItem: parts[3]
+        };
+        if (this.isSwapAlreadyCompleted(probe)) {
+          this.dismissSwap(sKey, parts[1] || 'employee');
+          return;
+        }
+      }
       return;
     }
 
@@ -5515,6 +5567,104 @@ class TripPlannerApp {
       this.renderPickedSwapsList();
       if (window.tripRouteMap) {
         window.tripRouteMap.render();
+      }
+    }
+  }
+
+  /**
+   * Synchronizes an edited Pick List Item # on a swap sheet into any matching uncompleted entry in scheduledSwaps.
+   */
+  syncScheduledSwapPickItem(tableKey, empName, currentItemNum, oldPickNum, newPickNum, newStatus = '') {
+    if (!this.scheduledSwaps || !empName) return;
+    const targetTable = String(tableKey || '').trim().toLowerCase();
+    const targetEmp = this.normalizeEmpName(empName).toLowerCase();
+    const targetCur = String(currentItemNum || '').trim().toLowerCase();
+    const targetOldPick = String(oldPickNum || '').trim().toLowerCase();
+    const cleanNewPick = String(newPickNum || '').trim();
+    const isCleared = !cleanNewPick || cleanNewPick === '—' || cleanNewPick === '-';
+
+    let changed = false;
+    for (const sKey of Object.keys(this.scheduledSwaps)) {
+      const entry = this.scheduledSwaps[sKey];
+      if (!entry || typeof entry !== 'object' || entry.completed) continue;
+      const sw = entry.swap || {};
+      const eTable = String(sw.tableKey || sKey.split('|')[0] || '').trim().toLowerCase();
+      if (targetTable && eTable && eTable !== targetTable) continue;
+      const eEmp = this.normalizeEmpName(entry.employeeName || sw.employeeName || '').toLowerCase();
+      if (!eEmp || eEmp !== targetEmp) continue;
+
+      const eCur = String(sw.currentItem || '').trim().toLowerCase();
+      const ePick = String(sw.pickItem || '').trim().toLowerCase();
+      const matches = targetCur
+        ? eCur === targetCur
+        : (!eCur && (!targetOldPick || ePick === targetOldPick));
+      if (!matches) continue;
+
+      if (isCleared) {
+        delete this.scheduledSwaps[sKey];
+        changed = true;
+      } else {
+        const updatedSwap = {
+          ...sw,
+          pickItem: cleanNewPick,
+          status: newStatus || sw.status || 'Ready For Delivery 🚚'
+        };
+        const nextKey = this.getSwapKey(updatedSwap) || sKey;
+        const updatedEntry = { ...entry, swap: updatedSwap };
+        if (nextKey !== sKey) {
+          delete this.scheduledSwaps[sKey];
+        }
+        this.scheduledSwaps[nextKey] = updatedEntry;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.saveScheduledSwaps();
+    }
+    this.renderPickedSwapsList();
+    const pView = document.getElementById('trip-planner-view');
+    if (pView && pView.classList.contains('active')) {
+      this.renderPlanner();
+    }
+  }
+
+  /**
+   * Removes an uncompleted scheduled swap from Trip Planner when Picked is unchecked on a swap sheet.
+   */
+  removeUnpickedScheduledSwap(tableKey, empName, currentItemNum, pickNum = '') {
+    if (!this.scheduledSwaps || !empName) return;
+    const targetTable = String(tableKey || '').trim().toLowerCase();
+    const targetEmp = this.normalizeEmpName(empName).toLowerCase();
+    const targetCur = String(currentItemNum || '').trim().toLowerCase();
+    const targetPick = String(pickNum || '').trim().toLowerCase();
+
+    let changed = false;
+    for (const sKey of Object.keys(this.scheduledSwaps)) {
+      const entry = this.scheduledSwaps[sKey];
+      if (!entry || typeof entry !== 'object' || entry.completed) continue;
+      const sw = entry.swap || {};
+      const eTable = String(sw.tableKey || sKey.split('|')[0] || '').trim().toLowerCase();
+      if (targetTable && eTable && eTable !== targetTable) continue;
+      const eEmp = this.normalizeEmpName(entry.employeeName || sw.employeeName || '').toLowerCase();
+      if (!eEmp || eEmp !== targetEmp) continue;
+
+      const eCur = String(sw.currentItem || '').trim().toLowerCase();
+      const ePick = String(sw.pickItem || '').trim().toLowerCase();
+      const matches = targetCur
+        ? eCur === targetCur
+        : (!eCur && (!targetPick || ePick === targetPick));
+      if (matches) {
+        delete this.scheduledSwaps[sKey];
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.saveScheduledSwaps();
+      const pView = document.getElementById('trip-planner-view');
+      if (pView && pView.classList.contains('active')) {
+        this.renderPlanner();
       }
     }
   }
@@ -5541,7 +5691,7 @@ class TripPlannerApp {
     return swTable.rows.find(r => {
       if (!isMatchForEmp(r)) return false;
       const rOld = String(r['Current Glove #'] || r['Current Sleeve #'] || r['Current Blanket #'] || r['Current MACK #'] || r['Current Item #'] || r['Item #'] || '').trim().toLowerCase();
-      const rPick = String(r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] || r['Pick List MACK #'] || r['Pick List Item #'] || r['Pick List'] || '').trim().toLowerCase();
+      const rPick = String(r['Pick List Item #'] || r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] || r['Pick List MACK #'] || r['Pick List'] || '').trim().toLowerCase();
       if (curClean) return rOld === curClean;
       const isBlankOld = !rOld || rOld === '—' || rOld === '-';
       if (!isBlankOld) return false;
@@ -5557,7 +5707,7 @@ class TripPlannerApp {
     if (!this.scheduledSwaps) return;
     const targetEmp = (empName || '').trim().toLowerCase();
     const normTargetEmp = this.normalizeEmpName(empName).toLowerCase();
-    const rowPick = swRow ? String(swRow['Pick List Glove #'] || swRow['Pick List Sleeve #'] || swRow['Pick List Item #'] || '').trim() : '';
+    const rowPick = swRow ? String(swRow['Pick List Item #'] || swRow['Pick List Glove #'] || swRow['Pick List Sleeve #'] || '').trim() : '';
     const targetItm = String(currentItem || rowPick || '').trim().toLowerCase();
     let changed = false;
     Object.keys(this.scheduledSwaps).forEach(k => {
@@ -6264,6 +6414,22 @@ class TripPlannerApp {
     }
 
     this._updateScheduledSwapCompletion(empName, currentItem, swRow, false, '');
+
+    // Clear any dismissedSwaps flags for this reverted swap so it shows up again on Trip Planner
+    if (!this.dismissedSwaps) this.dismissedSwaps = this.loadDismissedSwaps();
+    const revEmp = this.normalizeEmpName(empName).toLowerCase();
+    const revItm = String(currentItem || pickItem || '').trim().toLowerCase();
+    const revPrefix = `${String(tableKey || '').toLowerCase()}|`;
+    let dismissedChanged = false;
+    Object.keys(this.dismissedSwaps).forEach(k => {
+      const kLower = k.toLowerCase();
+      const sheetMatches = !tableKey || kLower.startsWith(revPrefix) || kLower.startsWith(`comp_${String(tableKey).toLowerCase()}_`);
+      if (sheetMatches && revEmp && kLower.includes(revEmp) && (!revItm || kLower.includes(revItm))) {
+        delete this.dismissedSwaps[k];
+        dismissedChanged = true;
+      }
+    });
+    if (dismissedChanged) this.saveDismissedSwaps();
 
     this.closeSwapDetailsModal();
     this.showToast(`↩ Swap reverted to pending for ${empName}.`);
@@ -8794,16 +8960,65 @@ class TripPlannerApp {
 
         // Gather scheduled swaps
         const dayScheduledSwaps = [];
+        let needsDismissedSwapHealSave = false;
+        let needsScheduledSwapHealSave = false;
         if (this.scheduledSwaps) {
           Object.keys(this.scheduledSwaps).forEach(sKey => {
             const entry = this.scheduledSwaps[sKey];
             const sDate = typeof entry === 'object' ? entry.dateKey : entry;
             if (sDate === dateKey) {
-              const item = (allPickedItems || []).find(p => this.getSwapKey(p) === sKey) || (entry && entry.swap ? entry.swap : null);
+              const liveItem = (allPickedItems || []).find(p => this.getSwapKey(p) === sKey) || null;
+              const item = liveItem || (entry && entry.swap ? entry.swap : null);
               if (item) {
-                if (this.isSwapDismissed(sKey)) return;
                 const compInfo = this.getSwapCompletionInfo(item);
                 const isDone = compInfo.isCompleted || !!(entry && entry.completed);
+                if (this.isSwapDismissed(sKey)) {
+                  if (isDone) return;
+                  // Active uncompleted swap is explicitly scheduled: self-heal stale dismissal flag
+                  delete this.dismissedSwaps[sKey];
+                  needsDismissedSwapHealSave = true;
+                }
+
+                // Keep cached scheduled swap payload synchronized with live swap sheet data (e.g. edited Pick List #)
+                if (liveItem && entry && typeof entry === 'object' && entry.swap) {
+                  const prev = entry.swap;
+                  if (
+                    String(prev.pickItem || '') !== String(liveItem.pickItem || '') ||
+                    String(prev.currentItem || '') !== String(liveItem.currentItem || '') ||
+                    String(prev.itemClass || '') !== String(liveItem.itemClass || '') ||
+                    String(prev.size || '') !== String(liveItem.size || '')
+                  ) {
+                    entry.swap = { ...prev, ...liveItem };
+                    needsScheduledSwapHealSave = true;
+                  }
+                }
+
+                // If an uncompleted non-reclaim scheduled swap is no longer picked and its pick item is unstaged On Shelf,
+                // self-heal by pruning the stale entry instead of rendering a ghost delivery card.
+                if (!liveItem && !isDone && !item.isReclaim && this.db) {
+                  const pNum = String(item.pickItem || '').trim();
+                  const tKey = String(item.tableKey || sKey.split('|')[0] || '').toLowerCase();
+                  const invKey = tKey.includes('sleeve') ? 'sleeves' : (tKey.includes('glove') ? 'gloves' : '');
+                  if (invKey && pNum && pNum !== '—' && pNum !== '-') {
+                    const invTbl = this.db.getTable(invKey);
+                    const invMatch = (invTbl && Array.isArray(invTbl.rows))
+                      ? invTbl.rows.find(it => String(it['Item #'] || it['Glove'] || it['Sleeve'] || it['ESL ID'] || '').trim() === pNum)
+                      : null;
+                    if (invMatch) {
+                      const stL = String(invMatch['Status'] || '').trim().toLowerCase();
+                      const asgL = String(invMatch['Assigned To'] || '').trim().toLowerCase();
+                      const pfClean = String(invMatch['Picked For'] || '').trim();
+                      const isUnstagedOnShelf = ['on shelf', 'in stock', 'available'].includes(stL) &&
+                        !pfClean && !asgL.includes('packed for delivery');
+                      if (isUnstagedOnShelf) {
+                        delete this.scheduledSwaps[sKey];
+                        needsScheduledSwapHealSave = true;
+                        return;
+                      }
+                    }
+                  }
+                }
+
                 const compDate = this.formatDisplayDate((entry && entry.completedDate) || compInfo.date || '');
                 const officeInfo = this.getSwapOfficeTaskInfo(item, dateKey);
                 dayScheduledSwaps.push({
@@ -8819,6 +9034,22 @@ class TripPlannerApp {
               }
             }
           });
+        }
+        if (needsDismissedSwapHealSave) {
+          this.saveDismissedSwaps();
+        }
+        if (needsScheduledSwapHealSave) {
+          try {
+            localStorage.setItem('TRIP_PLANNER_SCHEDULED_SWAPS', JSON.stringify(this.scheduledSwaps || {}));
+            localStorage.setItem('sa_trip_scheduled_swaps', JSON.stringify(this.scheduledSwaps || {}));
+            const snap = this.db && typeof this.db.getSnapshot === 'function' ? this.db.getSnapshot() : null;
+            if (snap) {
+              if (!snap.configs) snap.configs = {};
+              snap.configs.scheduled_swaps = this.scheduledSwaps || {};
+              if (typeof this.db.markTableDirty === 'function') this.db.markTableDirty('__configs__');
+              if (typeof this.db.schedulePersistSnapshot === 'function') this.db.schedulePersistSnapshot(snap);
+            }
+          } catch { /* ignore */ }
         }
 
         // Also gather any swaps completed on this dateKey that aren't already in dayScheduledSwaps
@@ -9652,6 +9883,15 @@ class TripPlannerApp {
 
     const pickedItems = [];
 
+    // Helper to check if an inventory item is actually unstaged On Shelf (not packed for delivery)
+    const isInvItemUnstagedOnShelf = (invRow) => {
+      if (!invRow) return false;
+      const st = String(invRow['Status'] || '').trim().toLowerCase();
+      const asg = String(invRow['Assigned To'] || '').trim().toLowerCase();
+      const pf = String(invRow['Picked For'] || '').trim();
+      return ['on shelf', 'in stock', 'available'].includes(st) && !pf && !asg.includes('packed for delivery');
+    };
+
     // Helper to check if a row is picked
     const isRowPicked = (row, tableKey) => {
       if (!row) return false;
@@ -9663,7 +9903,7 @@ class TripPlannerApp {
       if (status.includes('ready for delivery')) return true;
       const emp = String(row['Employee'] || row['Employee Name'] || row['Name'] || '').toLowerCase();
       const item = String(row['Current Glove #'] || row['Current Sleeve #'] || row['Current Item #'] || '').toLowerCase();
-      const pick = String(row['Pick List Glove #'] || row['Pick List Sleeve #'] || row['Pick List Item #'] || '').toLowerCase();
+      const pick = String(row['Pick List Item #'] || row['Pick List Glove #'] || row['Pick List Sleeve #'] || '').toLowerCase();
       if (this.db && this.db.snapshot && this.db.snapshot.manualPicks) {
         const mp = this.db.snapshot.manualPicks[tableKey];
         if (mp) {
@@ -9704,10 +9944,13 @@ class TripPlannerApp {
             }
           }
         }
-        const pickItem = String(r['Pick List Glove #'] || r['Pick List Item #'] || r['Pick List Item'] || '').trim() || (isReclaim ? '—' : '');
-        const pickItRow = (!itRow && pickItem && pickItem !== '—' && pickItem !== '-' && glovesInvTable && glovesInvTable.rows)
+        const pickItem = String(r['Pick List Item #'] || r['Pick List Glove #'] || r['Pick List Item'] || '').trim() || (isReclaim ? '—' : '');
+        const pickItRow = (pickItem && pickItem !== '—' && pickItem !== '-' && glovesInvTable && glovesInvTable.rows)
           ? glovesInvTable.rows.find(it => String(it['Item #'] || it['Glove'] || it['ESL ID'] || '').trim() === pickItem)
           : null;
+        if (!isReclaim && pickItRow && isInvItemUnstagedOnShelf(pickItRow)) {
+          return; // Pick item is sitting unstaged On Shelf — not actually staged for delivery
+        }
         const size = String(r['Size'] || (itRow && itRow['Size']) || (pickItRow && pickItRow['Size']) || '').trim();
         let itemClass = String(r['Class'] || '').trim();
         if ((!itemClass || isReclaim) && itRow && itRow['Class']) {
@@ -9793,10 +10036,13 @@ class TripPlannerApp {
             }
           }
         }
-        const pickItem = String(r['Pick List Sleeve #'] || r['Pick List Item #'] || r['Pick List Item'] || '').trim() || (isReclaim ? '—' : '');
-        const pickItRow = (!itRow && pickItem && pickItem !== '—' && pickItem !== '-' && sleevesInvTable && sleevesInvTable.rows)
+        const pickItem = String(r['Pick List Item #'] || r['Pick List Sleeve #'] || r['Pick List Item'] || '').trim() || (isReclaim ? '—' : '');
+        const pickItRow = (pickItem && pickItem !== '—' && pickItem !== '-' && sleevesInvTable && sleevesInvTable.rows)
           ? sleevesInvTable.rows.find(it => String(it['Item #'] || it['Sleeve'] || it['ESL ID'] || '').trim() === pickItem)
           : null;
+        if (!isReclaim && pickItRow && isInvItemUnstagedOnShelf(pickItRow)) {
+          return; // Pick item is sitting unstaged On Shelf — not actually staged for delivery
+        }
         const size = String(r['Size'] || (itRow && itRow['Size']) || (pickItRow && pickItRow['Size']) || '').trim();
         let itemClass = String(r['Class'] || '').trim();
         if ((!itemClass || isReclaim) && itRow && itRow['Class']) {

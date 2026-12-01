@@ -8837,22 +8837,28 @@ class SheetNavigator {
             }
           }
 
+          const syncRowPickAliases = (obj, val) => {
+            if (!obj) return;
+            obj['Pick List Item #'] = val;
+            [
+              'Pick List Glove #', 'Pick List Sleeve #', 'Pick List Blanket #',
+              'Pick List MACK #', 'Pick List HV Tester #', 'Pick List Phasing Set #',
+              'Pick List AED #', 'Pick List Serial #', 'Pick List'
+            ].forEach(k => {
+              if (k in obj) obj[k] = val;
+            });
+          };
+
           if (rowObj) {
             rowObj._manualPick = isManualPick;
             rowObj.isManualPick = isManualPick;
-            rowObj['Pick List Item #'] = newVal;
-          }
-
-          // Save to persistent manual picks registry
-          if (this.db && typeof this.db.saveManualPick === 'function') {
-            if (isCleared) {
-              this.db.clearManualPick(this.currentSheetKey, empName, currentItemNum);
-            } else {
-              this.db.saveManualPick(this.currentSheetKey, empName, currentItemNum, newVal, 'In Stock ✅');
-            }
+            syncRowPickAliases(rowObj, newVal);
           }
 
           // Dynamic status detection for the manual pick
+          const rowAlreadyPicked = Boolean(
+            rowObj && (rowObj['Picked'] === true || String(rowObj['Picked'] || '').trim().toUpperCase() === 'TRUE')
+          );
           if (!isCleared) {
             if (invTable && invTable.rows) {
               if (!matchedItem) {
@@ -8884,6 +8890,21 @@ class SheetNavigator {
             if (rowObj) {
               rowObj['Status'] = newStatus;
             }
+          }
+
+          // Save to persistent manual picks registry (after status detection)
+          if (this.db && typeof this.db.saveManualPick === 'function') {
+            if (isCleared) {
+              this.db.clearManualPick(this.currentSheetKey, empName, currentItemNum);
+            } else {
+              const isPickedNow = rowAlreadyPicked || newStatus.toLowerCase().includes('ready for delivery');
+              this.db.saveManualPick(this.currentSheetKey, empName, currentItemNum, newVal, newStatus, isPickedNow);
+            }
+          }
+
+          // Keep any already-scheduled Trip Planner swap card in sync with the edited Pick List item
+          if (window.tripPlanner && typeof window.tripPlanner.syncScheduledSwapPickItem === 'function') {
+            window.tripPlanner.syncScheduledSwapPickItem(this.currentSheetKey, empName, currentItemNum, initialVal, newVal, newStatus);
           }
         }
 

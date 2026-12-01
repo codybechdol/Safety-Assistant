@@ -1985,9 +1985,9 @@ class ForemanReportCardEngine {
           r['Serial #'] || r['Item #'] || ''
         ).trim();
         const pickItem = String(
-          r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] ||
+          r['Pick List Item #'] || r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Blanket #'] ||
           r['Pick List MACK #'] || r['Pick List HV Tester #'] || r['Pick List Phasing Set #'] ||
-          r['Pick List AED #'] || r['Pick List Serial #'] || r['Pick List Item #'] ||
+          r['Pick List AED #'] || r['Pick List Serial #'] ||
           r['Pick List'] || ''
         ).trim();
         if (curItem && pickItem && pickItem !== '—' && pickItem !== '-') {

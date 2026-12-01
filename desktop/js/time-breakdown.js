@@ -841,7 +841,7 @@ class TimeBreakdownEngine {
           if (dateChanged || status.includes('delivered') || status === 'complete' || status === 'resolved') {
             const empClean = String(r['Employee'] || r['Assigned To'] || 'Worker').trim();
             const oldItem = String(r['Current Glove #'] || r['Current Sleeve #'] || r['Current Item #'] || r['Item #'] || '').trim();
-            const rawPick = String(r['Pick List Glove #'] || r['Pick List Sleeve #'] || r['Pick List Item #'] || '').trim();
+            const rawPick = String(r['Pick List Item #'] || r['Pick List Glove #'] || r['Pick List Sleeve #'] || '').trim();
             const cleanNew = (rawPick === '—' || rawPick === '-') ? '' : rawPick;
 
             // Prioritize scheduled trip dateKey over dateChanged if user checked box on later day
