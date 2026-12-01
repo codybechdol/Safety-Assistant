@@ -569,19 +569,22 @@ Please let me know so we can get this updated. Thanks!`;
     };
 
     const missingItems = [];
+    const isUnexcusedMissing = (raw) => {
+      const s = String(raw || '').trim();
+      const up = s.toUpperCase();
+      if (!s || up === 'DNW' || up === '❌W' || s.includes('❌W')) return false;
+      return s.startsWith('❌');
+    };
     if (crewRow) {
       ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].forEach(d => {
-        const v = String(crewRow[d] || '').trim();
-        if (v.startsWith('❌')) {
+        if (isUnexcusedMissing(crewRow[d])) {
           missingItems.push(dayLabels[d]);
         }
       });
-      const wm = String(crewRow['Weekly Meeting'] || '').trim();
-      if (wm.startsWith('❌')) {
+      if (isUnexcusedMissing(crewRow['Weekly Meeting'])) {
         missingItems.push('Weekly Safety Meeting');
       }
-      const mc = String(crewRow['Monthly Checklist'] || '').trim();
-      if (mc.startsWith('❌')) {
+      if (isUnexcusedMissing(crewRow['Monthly Checklist'])) {
         missingItems.push('Monthly Checklist');
       }
     }

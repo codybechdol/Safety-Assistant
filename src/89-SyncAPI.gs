@@ -2804,12 +2804,46 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
                     break;
                   }
                 }
-                if ((sheetLower === 'site audits' || sheetLower === 'incident reports') && emailIdColIdx !== -1) {
+                var isSafetyLogSheet = ['site audits', 'site_audits', 'incident reports', 'incident_reports', 'jha log', 'jha_log', 'weekly safety log', 'weekly_safety_log', 'monthly checklist log', 'monthly_checklist_log'].indexOf(sheetLower) !== -1;
+                if (isSafetyLogSheet && emailIdColIdx !== -1) {
                   for (var er = 1; er < data.length; er++) {
                     var eVal = String(data[er][emailIdColIdx] || '').trim().toLowerCase();
                     if (eVal && eVal === idStr) {
                       targetRowIdx = er + 1;
                       break;
+                    }
+                  }
+                }
+                // Match Safety Compliance rows authoritatively by "Job Number|Week Start"
+                if (targetRowIdx === -1 && (sheetLower === 'safety compliance' || sheetLower === 'safety_compliance') && idStr.indexOf('|') !== -1) {
+                  var scParts = idStr.split('|');
+                  var targetScJob = String(scParts[0] || '').trim().toLowerCase();
+                  var targetScWeekStr = String(scParts[1] || '').trim();
+                  var targetScDate = targetScWeekStr ? new Date(targetScWeekStr) : null;
+                  var scWeekCol = -1, scJobCol = -1;
+                  for (var sch = 0; sch < headers.length; sch++) {
+                    var shNorm = headers[sch].toLowerCase().trim().replace(/\s+/g, '');
+                    if (shNorm === 'weekstart' || shNorm === 'week') scWeekCol = sch;
+                    if (shNorm === 'jobnumber' || shNorm === 'job#' || shNorm === 'crew') scJobCol = sch;
+                  }
+                  if (scWeekCol === -1) scWeekCol = 0;
+                  if (scJobCol === -1) scJobCol = 1;
+                  if (targetScJob) {
+                    for (var scr = 1; scr < data.length; scr++) {
+                      var rScJob = String(data[scr][scJobCol] || '').trim().toLowerCase();
+                      if (rScJob !== targetScJob) continue;
+                      var rScWeek = data[scr][scWeekCol];
+                      var rScDate = (rScWeek instanceof Date) ? rScWeek : (rScWeek ? new Date(rScWeek) : null);
+                      var weekMatches = false;
+                      if (targetScDate && !isNaN(targetScDate.getTime()) && rScDate && !isNaN(rScDate.getTime())) {
+                        weekMatches = Math.abs(targetScDate.getTime() - rScDate.getTime()) <= 86400000 * 2.5;
+                      } else if (targetScWeekStr && String(rScWeek || '').trim().toLowerCase() === targetScWeekStr.toLowerCase()) {
+                        weekMatches = true;
+                      }
+                      if (weekMatches) {
+                        targetRowIdx = scr + 1;
+                        break;
+                      }
                     }
                   }
                 }
@@ -3391,10 +3425,11 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
               return val;
             });
 
+            var sheetLower = String(sheetName || '').toLowerCase().trim();
             var isInvSheet = ['gloves', 'sleeves', 'blankets', 'macks', 'hv testers', 'phasing sets', 'aed', 'grounds', 'hot sticks', 'fire extinguishers', 'first aid kits', 'hv_testers', 'phasing_sets', 'hot_sticks', 'fire_extinguishers', 'first_aid_kits'].indexOf(sheetLower) !== -1;
             var isEmpSheet = (sheetLower === 'employees' || sheetLower === 'previous employees' || sheetLower === 'previous_employees');
             var isJtSheet = (sheetLower === 'job tracking' || sheetLower === 'job_tracking');
-            var isLogEmailSheet = (sheetLower === 'site audits' || sheetLower === 'site_audits' || sheetLower === 'incident reports' || sheetLower === 'incident_reports');
+            var isLogEmailSheet = ['site audits', 'site_audits', 'incident reports', 'incident_reports', 'jha log', 'jha_log', 'weekly safety log', 'weekly_safety_log', 'monthly checklist log', 'monthly_checklist_log'].indexOf(sheetLower) !== -1;
 
             var itemKey = '';
             if (isInvSheet) {
@@ -3494,6 +3529,8 @@ function applyBatchSyncMutations(mutations, returnSnapshot, options) {
               delete activeSheetData[sheetName];
             } else if (existingTargetRow !== -1 && activeSheetData[sheetName] && activeSheetData[sheetName][existingTargetRow - 1]) {
               activeSheetData[sheetName][existingTargetRow - 1] = rowArray;
+            } else if (existingTargetRow === -1 && activeSheetData[sheetName]) {
+              activeSheetData[sheetName].push(rowArray);
             }
 
             sheetsModified[sheetName] = true;

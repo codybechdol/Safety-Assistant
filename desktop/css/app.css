@@ -3997,6 +3997,30 @@ body.view-only-mode .card-drop-zone {
   color: #34d399;
 }
 
+.comp-day-pill.pill-nopdf {
+  background: rgba(20, 184, 166, 0.16);
+  border-color: rgba(20, 184, 166, 0.48);
+  color: #2dd4bf;
+  cursor: pointer;
+}
+
+.comp-day-pill.pill-nopdf:hover {
+  background: rgba(20, 184, 166, 0.26);
+  border-color: #2dd4bf;
+}
+
+.comp-day-pill.pill-dnw {
+  background: rgba(100, 116, 139, 0.14);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.comp-day-pill.pill-dnw:hover {
+  background: rgba(100, 116, 139, 0.24);
+  border-color: rgba(148, 163, 184, 0.55);
+}
+
 .comp-day-pill.pill-late {
   background: rgba(245, 158, 11, 0.15);
   border-color: rgba(245, 158, 11, 0.4);

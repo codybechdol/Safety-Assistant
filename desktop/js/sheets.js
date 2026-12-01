@@ -2012,6 +2012,10 @@ class SheetNavigator {
     const floatingHolidaysThisWeek = this.getFloatingHolidaysForWeek(this.selectedComplianceWeek);
     const activeFloatingHoliday = floatingHolidaysThisWeek.length > 0 ? floatingHolidaysThisWeek[0] : null;
 
+    if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.extractLogsFromLocalDB === 'function') {
+      window.safetyComplianceEngine.currentLogs = window.safetyComplianceEngine.extractLogsFromLocalDB();
+    }
+
     if (floatingHolidaysThisWeek.length > 0) {
       floatingHolidaysThisWeek.forEach(fh => {
         this.applyFloatingHolidayAssignmentsLocally(fh.dateKey, this.getFloatingHolidayAssignments());
@@ -2325,7 +2329,7 @@ class SheetNavigator {
       let pillClass = 'pill-na';
       let icon = '—';
       let title = `${dayKey}: Not Applicable / Scheduled Off`;
-      let canClickPdf = false;
+      let canClickStatus = false;
       let isHolidayPill = false;
 
       const isAssignedHoliday = Boolean(
@@ -2334,21 +2338,33 @@ class SheetNavigator {
       );
 
       let sharedFromJob = null;
-      if (v === '✅' || v === '✅L' || v.startsWith('✅')) {
-        const isLate = v.includes('L');
+      let creditSrc = null;
+      if (v === '✅' || v === '✅L' || v === '✅*' || v.startsWith('✅')) {
+        const isNoPdf = v === '✅*' || v.includes('*');
+        const isLate = !isNoPdf && v.includes('L');
         if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
-          const creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, dayKey, weekVal, foreman);
+          creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, dayKey, weekVal, foreman);
           if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
             sharedFromJob = creditSrc.sharedFromJob;
           }
         }
-        pillClass = isLate ? 'pill-late' : 'pill-ok';
-        icon = isLate ? '✓<span style="font-size: 8px; font-weight: 800; color: #f59e0b;">L</span>' : '✓';
         const sharedSuffix = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
-        title = isAssignedHoliday
-          ? `${dayKey}: Submitted JHA on Holiday (${activeHol ? activeHol.name : 'Holiday'})${sharedSuffix} · Click to view PDF document`
-          : `${dayKey}: ${isLate ? 'Submitted late' : 'Submitted on time'}${sharedSuffix} · Click to view PDF document`;
-        canClickPdf = true;
+        const noteSuffix = (creditSrc && creditSrc.manualNote) ? ` · 📝 ${this.escapeHtml(creditSrc.manualNote)}` : '';
+        const hasRealPdf = Boolean(!isNoPdf && creditSrc && creditSrc.hasRealPdf);
+
+        if (isNoPdf) {
+          pillClass = 'pill-nopdf';
+          icon = '<span style="font-size: 11px; line-height: 1;">✓</span><span style="font-size: 7px; font-weight: 800; color: #2dd4bf; display: block; line-height: 1; letter-spacing: -0.2px;">NoPDF</span>';
+          title = `${dayKey}: Turned in — PDF not received (100% On-Time)${sharedSuffix}${noteSuffix} · Click to update or undo`;
+        } else {
+          pillClass = isLate ? 'pill-late' : 'pill-ok';
+          icon = isLate ? '✓<span style="font-size: 8px; font-weight: 800; color: #f59e0b;">L</span>' : '✓';
+          const clickHint = hasRealPdf ? 'Click to view PDF document' : 'Manually marked received · Click to update or undo';
+          title = isAssignedHoliday
+            ? `${dayKey}: Submitted JHA on Holiday (${activeHol ? activeHol.name : 'Holiday'})${sharedSuffix}${noteSuffix} · ${clickHint}`
+            : `${dayKey}: ${isLate ? 'Submitted late' : 'Submitted on time'}${sharedSuffix}${noteSuffix} · ${clickHint}`;
+        }
+        canClickStatus = true;
       } else if (isAssignedHoliday) {
         isHolidayPill = true;
         pillClass = 'pill-holiday';
@@ -2357,25 +2373,28 @@ class SheetNavigator {
         icon = `<span style="font-size: 11px; line-height: 1;">🏖️</span><span style="font-size: 7.5px; font-weight: 900; color: #93c5fd; display: block; line-height: 1; margin-top: 1px; letter-spacing: -0.2px;">${this.escapeHtml(shortHolName)}</span>`;
         title = `${dayKey}: 🏖️ Holiday — ${this.escapeHtml(holName)} (Assigned Day Off for ${this.escapeHtml(foreman || jobNum)}) · Click to adjust day off`;
       } else if (v.toUpperCase() === 'DNW' || v.toUpperCase() === '❌W' || v.includes('❌W')) {
-        pillClass = 'pill-na';
+        pillClass = 'pill-dnw';
         icon = '<span style="font-size: 8.5px; font-weight: 800; color: #94a3b8;">DNW</span>';
-        title = `${dayKey}: Did Not Work (Excluded from missing)`;
+        title = `${dayKey}: Did Not Work (Excused) · Click to change or undo`;
+        canClickStatus = true;
       } else if (v === '❌' || v.startsWith('❌')) {
         pillClass = 'pill-missing';
         const letter = v.replace('❌', '').trim();
         icon = letter ? `✗<span style="font-size: 8px; font-weight: 800;">${letter}</span>` : '✗';
-        title = `${dayKey}: Missing Report`;
+        title = `${dayKey}: Missing Report · Click to mark Received, No PDF, or Did Not Work`;
+        canClickStatus = true;
       } else if (v === '⏳' || v.includes('⏳')) {
         pillClass = 'pill-pending';
         icon = '⏳';
-        title = `${dayKey}: Pending / Not yet submitted`;
+        title = `${dayKey}: Pending / Not yet submitted · Click to mark Received, No PDF, or Did Not Work`;
+        canClickStatus = true;
       } else if (v === 'N/A' || v === 'n/a') {
         pillClass = 'pill-na';
         icon = '—';
       }
 
       // Highlight day pill with amber quality indicator if cited on a JHA Quality Fail
-      const isQualityFailDay = Boolean(hasJhaFail && jhaFail.affectedDayKeys && jhaFail.affectedDayKeys.has(dayKey) && (canClickPdf || v.startsWith('⏳')));
+      const isQualityFailDay = Boolean(hasJhaFail && jhaFail.affectedDayKeys && jhaFail.affectedDayKeys.has(dayKey) && (v.startsWith('✅') || v.startsWith('⏳')));
       if (isQualityFailDay) {
         title += ` · ⚠️ JHA Quality Fail: ${this.escapeHtml(jhaFail.qualityComments)}`;
       }
@@ -2383,7 +2402,7 @@ class SheetNavigator {
       return `
         <div class="comp-day-pill ${pillClass}" title="${title}"
              style="${isQualityFailDay ? 'position: relative; box-shadow: 0 0 0 1.5px #f59e0b; background: rgba(245, 158, 11, 0.14);' : ''}"
-             ${canClickPdf ? `onclick="if(window.safetyComplianceEngine){window.safetyComplianceEngine.openPdfForComplianceCell('${this.escapeJs(jobNum)}', '${this.escapeJs(dayKey)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foreman)}');}"` : (isHolidayPill && activeHol ? `onclick="window.sheetNavigator.openFloatingHolidayModal('${this.escapeJs(activeHol.dateKey)}', '${this.escapeJs(jobNum)}');"` : '')}>
+             ${canClickStatus ? `onclick="if(window.safetyComplianceEngine){window.safetyComplianceEngine.handleComplianceCellClick('${this.escapeJs(jobNum)}', '${this.escapeJs(dayKey)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foreman)}', '${this.escapeJs(v)}');}"` : (isHolidayPill && activeHol ? `onclick="window.sheetNavigator.openFloatingHolidayModal('${this.escapeJs(activeHol.dateKey)}', '${this.escapeJs(jobNum)}');"` : '')}>
           ${isQualityFailDay ? '<span style="position:absolute;top:-4px;right:-3px;font-size:8px;line-height:1;background:#f59e0b;color:#0f172a;font-weight:900;border-radius:50%;width:11px;height:11px;display:flex;align-items:center;justify-content:center;">!</span>' : ''}
           <span style="font-size: 9px; color: ${isHolidayPill ? '#a5b4fc; font-weight: 700;' : 'var(--text-muted);'} margin-bottom: 1px;">${label}</span>
           <span style="font-size: 13px; font-weight: 800; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0px;">${icon}</span>
@@ -2395,56 +2414,80 @@ class SheetNavigator {
       const v = String(crewRow[colKey] || '').trim();
       let badgeStyle = 'background: rgba(100, 116, 139, 0.15); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.3);';
       let icon = '—';
-      let canClickPdf = false;
+      let canClickStatus = false;
+      let actionHint = '';
 
       let chkCount = 0;
       let sharedFromJob = null;
+      let creditSrc = null;
       if (colKey === 'Monthly Checklist' && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getMonthlyChecklistsForCrew === 'function') {
         const checklists = window.safetyComplianceEngine.getMonthlyChecklistsForCrew(jobNum, weekVal, foreman);
-        chkCount = checklists.length;
-        if (checklists.length > 0 && checklists[0]._sharedFromJob && checklists[0]._sharedFromJob !== jobNum) {
+        const realChecklists = checklists.filter(l => window.safetyComplianceEngine.classifyManualLog(l).hasRealPdf);
+        chkCount = realChecklists.length;
+        if (typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+          creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, colKey, weekVal, foreman);
+        }
+        if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+          sharedFromJob = creditSrc.sharedFromJob;
+        } else if (checklists.length > 0 && checklists[0]._sharedFromJob && checklists[0]._sharedFromJob !== jobNum) {
           sharedFromJob = checklists[0]._sharedFromJob;
         }
-      } else if ((v === '✅' || v === '✅L' || v.startsWith('✅')) && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
-        const creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, colKey, weekVal, foreman);
+      } else if ((v === '✅' || v === '✅L' || v === '✅*' || v.startsWith('✅')) && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+        creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, colKey, weekVal, foreman);
         if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
           sharedFromJob = creditSrc.sharedFromJob;
         }
       }
 
-      if (v === '✅' || v === '✅L' || v.startsWith('✅')) {
-        const isLate = v.includes('L');
-        badgeStyle = isLate
-          ? 'background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); cursor: pointer;'
-          : 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); cursor: pointer;';
-        if (sharedFromJob) {
-          icon = `✅${isLate ? 'L' : ''} via ${this.escapeHtml(sharedFromJob)}`;
-        } else if (colKey === 'Monthly Checklist' && chkCount > 0) {
-          icon = `✅ Received (${chkCount})`;
+      if (v === '✅' || v === '✅L' || v === '✅*' || v.startsWith('✅')) {
+        const isNoPdf = v === '✅*' || v.includes('*');
+        const isLate = !isNoPdf && v.includes('L');
+        const hasRealPdf = Boolean(!isNoPdf && creditSrc && creditSrc.hasRealPdf);
+        if (isNoPdf) {
+          badgeStyle = 'background: rgba(20, 184, 166, 0.16); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.48); cursor: pointer;';
+          icon = sharedFromJob ? `📄 No PDF (via ${this.escapeHtml(sharedFromJob)})` : '📄 No PDF';
+          actionHint = ' · Turned in without PDF (100% On-Time) · Click to update or undo';
         } else {
-          icon = isLate ? '✅L Late' : '✅ Received';
+          badgeStyle = isLate
+            ? 'background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); cursor: pointer;'
+            : 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); cursor: pointer;';
+          if (sharedFromJob) {
+            icon = `✅${isLate ? 'L' : ''} via ${this.escapeHtml(sharedFromJob)}`;
+          } else if (colKey === 'Monthly Checklist' && chkCount > 0) {
+            icon = `✅${isLate ? 'L' : ''} Received (${chkCount})`;
+          } else {
+            icon = isLate ? '✅L Late' : '✅ Received';
+          }
+          actionHint = hasRealPdf ? ' · Click to view PDF' : ' · Manually marked received · Click to update or undo';
         }
-        canClickPdf = true;
+        canClickStatus = true;
       } else if (v.toUpperCase() === 'DNW' || v.toUpperCase() === '❌W' || v.includes('❌W')) {
-        badgeStyle = 'background: rgba(100, 116, 139, 0.14); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.35);';
-        icon = 'DNW (Did Not Work)';
+        badgeStyle = 'background: rgba(100, 116, 139, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); cursor: pointer;';
+        icon = '🚫 DNW';
+        actionHint = ' · Did Not Work (Excused) · Click to change or undo';
+        canClickStatus = true;
       } else if (v === '❌' || v.startsWith('❌')) {
-        badgeStyle = 'background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4);';
+        badgeStyle = 'background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); cursor: pointer;';
         icon = '❌ Missing';
+        actionHint = ' · Click to mark Received, No PDF, or Did Not Work';
+        canClickStatus = true;
       } else if (v === '⏳' || v.includes('⏳')) {
-        badgeStyle = 'background: rgba(245, 158, 11, 0.15); color: #facc15; border: 1px solid rgba(245, 158, 11, 0.4);';
+        badgeStyle = 'background: rgba(245, 158, 11, 0.15); color: #facc15; border: 1px solid rgba(245, 158, 11, 0.4); cursor: pointer;';
         icon = '⏳ Pending';
+        actionHint = ' · Click to mark Received, No PDF, or Did Not Work';
+        canClickStatus = true;
       } else if (v === 'N/A' || v === 'n/a') {
         badgeStyle = 'background: rgba(100, 116, 139, 0.1); color: #64748b; border: 1px solid rgba(100, 116, 139, 0.2);';
         icon = 'N/A (Skipped)';
       }
 
       const sharedTooltipSuffix = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
+      const noteTooltipSuffix = (creditSrc && creditSrc.manualNote) ? ` · 📝 ${this.escapeHtml(creditSrc.manualNote)}` : '';
 
       return `
         <div style="flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; gap: 4px; ${badgeStyle}"
-             title="${titleLabel}: ${icon}${sharedTooltipSuffix}${canClickPdf ? ' (Click to view PDF)' : ''}"
-             ${canClickPdf ? `onclick="if(window.safetyComplianceEngine){window.safetyComplianceEngine.openPdfForComplianceCell('${this.escapeJs(jobNum)}', '${this.escapeJs(colKey)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foreman)}');}"` : ''}>
+             title="${titleLabel}: ${icon}${sharedTooltipSuffix}${noteTooltipSuffix}${actionHint}"
+             ${canClickStatus ? `onclick="if(window.safetyComplianceEngine){window.safetyComplianceEngine.handleComplianceCellClick('${this.escapeJs(jobNum)}', '${this.escapeJs(colKey)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foreman)}', '${this.escapeJs(v)}');}"` : ''}>
           <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${titleLabel}</span>
           <span style="font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px;">${icon}</span>
         </div>
@@ -15025,37 +15068,57 @@ class SheetNavigator {
             }
           }
 
-          if (vStr === '✅' || vStr === '✅L' || vStr.startsWith('✅')) {
-            const isLate = vStr.includes('L');
+          const isComplianceItemCol = isDayCol || h === 'Weekly Meeting' || h === 'Monthly Checklist';
+          const cellClickAttr = isComplianceItemCol
+            ? `onclick="event.stopPropagation(); if (window.safetyComplianceEngine) window.safetyComplianceEngine.handleComplianceCellClick('${this.escapeJs(jobVal)}', '${this.escapeJs(h)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foremanVal)}', '${this.escapeJs(vStr)}');"`
+            : '';
+
+          if (vStr === '✅' || vStr === '✅L' || vStr === '✅*' || vStr.startsWith('✅')) {
+            const isNoPdf = vStr === '✅*' || vStr.includes('*');
+            const isLate = !isNoPdf && vStr.includes('L');
             let countLabel = '';
             let sharedFromJob = null;
+            let creditSrc = null;
             if (h === 'Monthly Checklist' && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getMonthlyChecklistsForCrew === 'function') {
               const chks = window.safetyComplianceEngine.getMonthlyChecklistsForCrew(jobVal, weekVal, foremanVal);
-              if (chks.length > 0) {
-                countLabel = ` (${chks.length})`;
-                if (chks[0]._sharedFromJob && chks[0]._sharedFromJob !== jobVal) {
-                  sharedFromJob = chks[0]._sharedFromJob;
-                }
+              const realChks = chks.filter(l => window.safetyComplianceEngine.classifyManualLog(l).hasRealPdf);
+              if (realChks.length > 0) countLabel = ` (${realChks.length})`;
+              if (typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+                creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobVal, h, weekVal, foremanVal);
+              }
+              if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+                sharedFromJob = creditSrc.sharedFromJob;
+              } else if (chks.length > 0 && chks[0]._sharedFromJob && chks[0]._sharedFromJob !== jobVal) {
+                sharedFromJob = chks[0]._sharedFromJob;
               }
             } else if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
-              const creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobVal, h, weekVal, foremanVal);
+              creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobVal, h, weekVal, foremanVal);
               if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
                 sharedFromJob = creditSrc.sharedFromJob;
               }
             }
 
             const sharedHint = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
-            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; cursor: pointer;" title="${isLate ? 'Completed Late (Received after deadline)' : 'Submitted on time'}${countLabel ? ` · ${countLabel.trim()} checklists turned in` : ''}${sharedHint} · Click to view PDF document" onclick="event.stopPropagation(); if (window.safetyComplianceEngine) window.safetyComplianceEngine.openPdfForComplianceCell('${this.escapeJs(jobVal)}', '${this.escapeJs(h)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foremanVal)}');">✅${isLate ? '<span style="font-size: 9.5px; font-weight: 800; color: #f59e0b;">L</span>' : ''}${countLabel ? `<span style="font-size: 11px; font-weight: 700; color: #34d399; margin-left: 2px;">${this.escapeHtml(countLabel)}</span>` : ''}</span>`;
+            const noteHint = (creditSrc && creditSrc.manualNote) ? ` · 📝 ${this.escapeHtml(creditSrc.manualNote)}` : '';
+            const hasRealPdf = Boolean(!isNoPdf && creditSrc && creditSrc.hasRealPdf);
+            if (isNoPdf) {
+              customCellHtml = `<span class="badge" style="background: rgba(20, 184, 166, 0.16); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.48); font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 3px; cursor: pointer;" title="Turned in — PDF not received (100% On-Time)${sharedHint}${noteHint} · Click to update or undo" ${cellClickAttr}>📄 No PDF</span>`;
+            } else {
+              const clickHint = hasRealPdf ? 'Click to view PDF document' : 'Manually marked received · Click to update or undo';
+              customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; cursor: pointer;" title="${isLate ? 'Completed Late (Received after deadline)' : 'Submitted on time'}${countLabel ? ` · ${countLabel.trim()} checklists turned in` : ''}${sharedHint}${noteHint} · ${clickHint}" ${cellClickAttr}>✅${isLate ? '<span style="font-size: 9.5px; font-weight: 800; color: #f59e0b;">L</span>' : ''}${countLabel ? `<span style="font-size: 11px; font-weight: 700; color: #34d399; margin-left: 2px;">${this.escapeHtml(countLabel)}</span>` : ''}</span>`;
+            }
           } else if (isAssignedHoliday) {
             const holName = (activeHol && activeHol.name) || vStr.replace(/^🏖️\s*/, '').trim() || "Veteran's Day";
             customCellHtml = `<span class="badge" style="background: rgba(59, 130, 246, 0.18); color: #93c5fd; border: 1px solid rgba(99, 102, 241, 0.45); font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;" ${activeHol ? `onclick="window.sheetNavigator.openFloatingHolidayModal('${this.escapeJs(activeHol.dateKey)}', '${this.escapeJs(jobVal)}');"` : ''} title="🏖️ Holiday: ${this.escapeHtml(holName)} (Assigned Day Off for this crew)">🏖️ ${this.escapeHtml(holName)}</span>`;
+          } else if (vStr.toUpperCase() === 'DNW' || vStr.toUpperCase() === '❌W' || vStr.includes('❌W')) {
+            customCellHtml = `<span class="badge" style="background: rgba(100, 116, 139, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); font-size: 10.5px; font-weight: 800; padding: 2px 6px; border-radius: 4px; cursor: pointer;" title="Did Not Work (Excused) · Click to change or undo" ${cellClickAttr}>DNW</span>`;
           } else if (vStr === '❌' || vStr.startsWith('❌')) {
             const letter = vStr.replace('❌', '').trim();
             const badgeColor = letter === 'A' ? '#38bdf8' : (letter === 'W' ? '#fbbf24' : (letter === 'D' ? '#ef4444' : '#c084fc'));
             const desc = letter === 'A' ? 'App / Outbox Stuck' : (letter === 'W' ? 'Weather / Excused' : (letter === 'D' ? 'Did Not Do' : (letter === 'F' ? 'Forgot to Send' : 'Missing Report')));
-            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px;" title="${desc}">❌${letter ? `<span style="font-size: 9.5px; font-weight: 800; color: ${badgeColor};">${letter}</span>` : ''}</span>`;
+            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; ${isComplianceItemCol ? 'cursor: pointer;' : ''}" title="${desc}${isComplianceItemCol ? ' · Click to mark Received, No PDF, or Did Not Work' : ''}" ${cellClickAttr}>❌${letter ? `<span style="font-size: 9.5px; font-weight: 800; color: ${badgeColor};">${letter}</span>` : ''}</span>`;
           } else if (vStr === '⏳' || vStr.includes('⏳')) {
-            customCellHtml = `<span style="font-size: 14px;" title="Pending / Not yet submitted">⏳</span>`;
+            customCellHtml = `<span style="font-size: 14px; ${isComplianceItemCol ? 'cursor: pointer;' : ''}" title="Pending / Not yet submitted${isComplianceItemCol ? ' · Click to mark Received, No PDF, or Did Not Work' : ''}" ${cellClickAttr}>⏳</span>`;
           } else if (vStr === 'N/A' || vStr === 'n/a') {
             customCellHtml = `<span style="color: #64748b; font-size: 11px; font-weight: 600;" title="Not Applicable / Scheduled Off">N/A</span>`;
           } else if (hLower === 'status') {

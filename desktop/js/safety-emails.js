@@ -1834,35 +1834,41 @@ class SafetyEmailsEngine {
 
     const modal = document.createElement('div');
     modal.id = 'recalc-compliance-scope-modal';
-    modal.className = 'modal-overlay';
-    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 99990; display: flex; align-items: center; justify-content: center; padding: 16px;';
+    // NOTE: Do NOT use .modal-overlay class here because app.css sets pointer-events: none and background: transparent !important on .modal-overlay
+    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 99990; display: flex; align-items: center; justify-content: center; padding: 16px; pointer-events: auto;';
 
     modal.innerHTML = `
-      <div style="background: var(--bg-secondary, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 10px; max-width: 480px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,0.5); overflow: hidden;">
+      <div class="modal-box" style="background: var(--bg-secondary, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 10px; max-width: 480px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,0.5); overflow: hidden; pointer-events: auto;">
         <div style="padding: 14px 18px; border-bottom: 1px solid var(--border-color, #334155); display: flex; align-items: center; justify-content: space-between;">
           <div style="font-size: 14.5px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px;">
             <span>🔄</span> Recalculate Safety Compliance
           </div>
-          <button class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px;" onclick="document.getElementById('recalc-compliance-scope-modal')?.remove()">✕</button>
+          <button type="button" class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px;" onclick="document.getElementById('recalc-compliance-scope-modal')?.remove()">✕</button>
         </div>
         <div id="recalc-scope-modal-body" style="padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;">
           <div style="font-size: 12.5px; color: var(--text-secondary, #cbd5e1); line-height: 1.45;">
             Choose how much history to recalculate from your JHA, Weekly Safety Meeting, and Monthly Checklist logs (includes multi-job crew cross-crediting):
           </div>
-          <button id="btn-recalc-scope-recent" class="btn btn-primary" style="text-align: left; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); border: none; border-radius: 8px; cursor: pointer;">
+          <button type="button" id="btn-recalc-scope-recent" class="btn btn-primary" style="text-align: left; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); border: none; border-radius: 8px; cursor: pointer;">
             <span style="font-size: 13px; font-weight: 800; color: #ffffff;">⚡ Recent Weeks (Current & Previous)</span>
             <span style="font-size: 11px; color: #dbeafe; font-weight: 500;">Fast (~5 seconds) — best for day-to-day updates</span>
           </button>
-          <button id="btn-recalc-scope-all" class="btn btn-secondary" style="text-align: left; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 8px; cursor: pointer;">
+          <button type="button" id="btn-recalc-scope-all" class="btn btn-secondary" style="text-align: left; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 8px; cursor: pointer;">
             <span style="font-size: 13px; font-weight: 800; color: #6ee7b7;">🗓️ All Logged Weeks (Full History)</span>
             <span style="font-size: 11px; color: #cbd5e1; font-weight: 500;">Batched recalculation across every logged week — applies multi-job rules retroactively</span>
           </button>
         </div>
         <div id="recalc-scope-modal-footer" style="padding: 10px 18px; border-top: 1px solid var(--border-color, #334155); display: flex; justify-content: flex-end; gap: 8px;">
-          <button class="btn btn-secondary" onclick="document.getElementById('recalc-compliance-scope-modal')?.remove()">Cancel</button>
+          <button type="button" class="btn btn-secondary" onclick="document.getElementById('recalc-compliance-scope-modal')?.remove()">Cancel</button>
         </div>
       </div>
     `;
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal && !this.isProcessing) {
+        modal.remove();
+      }
+    });
 
     document.body.appendChild(modal);
 
@@ -2049,8 +2055,14 @@ class SafetyEmailsEngine {
     const versionSelector = document.getElementById('safety-pdf-version-selector');
     const actionItemsBtn = document.getElementById('safety-pdf-btn-action-items');
     const actionDrawer = document.getElementById('safety-pdf-action-items-drawer');
+    const changeStatusBtn = document.getElementById('safety-pdf-btn-change-status');
 
     if (!modal || !body) return;
+
+    if (changeStatusBtn) {
+      const canEditStatus = Boolean(this._lastPdfCellContext && window.currentRoleMode !== 'view_only');
+      changeStatusBtn.style.display = canEditStatus ? 'inline-flex' : 'none';
+    }
 
     modal.style.display = 'flex';
     modal.classList.remove('hidden');
@@ -2074,7 +2086,8 @@ class SafetyEmailsEngine {
     // Auto-discover related checklists if not passed explicitly for Monthly Checklist
     try {
       if (isChecklist && (!relatedLogs || relatedLogs.length === 0)) {
-        relatedLogs = this.getMonthlyChecklistsForCrew(log.jobNumber || log.creditedTo, log.date || log.dateReceived, log.foreman);
+        relatedLogs = this.getMonthlyChecklistsForCrew(log.jobNumber || log.creditedTo, log.date || log.dateReceived, log.foreman)
+          .filter(l => this.classifyManualLog(l).hasRealPdf);
       }
 
       // Render Clickable Pill Buttons in Header for multiple checklists
@@ -2346,6 +2359,9 @@ class SafetyEmailsEngine {
       if (drawer) drawer.style.display = 'none';
       this._activeChecklistsGroup = null;
       this._activeViewingLog = null;
+      this._lastPdfCellContext = null;
+      const changeStatusBtn = document.getElementById('safety-pdf-btn-change-status');
+      if (changeStatusBtn) changeStatusBtn.style.display = 'none';
       if (window.windowManager && typeof window.windowManager.syncBackdrop === 'function') {
         window.windowManager.syncBackdrop();
       }
@@ -2766,6 +2782,35 @@ class SafetyEmailsEngine {
   }
 
   /**
+   * Classifies whether a safety log entry is a manual override (Received, Late, or Turned in - No PDF)
+   * vs. a real Gmail email/PDF submission.
+   */
+  classifyManualLog(log) {
+    if (!log) {
+      return { isManual: false, isNoPdf: false, isManualLate: false, hasRealPdf: false, cleanNote: '' };
+    }
+    const idStr = String(log.emailId || '').trim().toUpperCase();
+    const srcStr = String(log.source || '').trim().toLowerCase();
+    const notesStr = String(log.notes || '').trim();
+    const notesUpper = notesStr.toUpperCase();
+    const isNoPdf = idStr.startsWith('MANUAL_NOPDF_') || srcStr.includes('no pdf') || notesUpper.includes('[NO_PDF]');
+    const isManualLate = idStr.startsWith('MANUAL_LATE_') || notesUpper.includes('[MANUAL_LATE]');
+    const isManual = isNoPdf || isManualLate || idStr.startsWith('MANUAL_') || srcStr.startsWith('manual');
+    const cleanNote = notesStr
+      .replace(/\[NO_PDF\]/gi, '')
+      .replace(/\[MANUAL_LATE\]/gi, '')
+      .replace(/\[MANUAL\]/gi, '')
+      .trim();
+    return {
+      isManual,
+      isNoPdf,
+      isManualLate,
+      hasRealPdf: !isManual,
+      cleanNote
+    };
+  }
+
+  /**
    * Normalizes a foreman name for multi-job crew matching.
    * Rejects blank, placeholder, and job-number values.
    */
@@ -2919,7 +2964,16 @@ class SafetyEmailsEngine {
 
     const seen = new Set();
     const deduped = [];
-    [...directMatches, ...siblingMatches].forEach(m => {
+    // Prefer real PDF submissions first, then direct matches, then sibling matches
+    const combined = [...directMatches, ...siblingMatches].sort((a, b) => {
+      const ma = this.classifyManualLog(a);
+      const mb = this.classifyManualLog(b);
+      if (ma.hasRealPdf !== mb.hasRealPdf) return mb.hasRealPdf ? 1 : -1;
+      const aDirect = !a._sharedFromJob ? 1 : 0;
+      const bDirect = !b._sharedFromJob ? 1 : 0;
+      return bDirect - aDirect;
+    });
+    combined.forEach(m => {
       const key = m.emailId || m.id;
       if (!seen.has(key)) {
         seen.add(key);
@@ -2932,8 +2986,8 @@ class SafetyEmailsEngine {
 
   /**
    * Resolves whether a compliance cell's credit came directly from this job or from a
-   * same-foreman sibling job. Used for transparent tooltips and PDF lookup.
-   * Returns { isShared, sharedFromJob, log } or null.
+   * same-foreman sibling job, and whether a real PDF or manual/No-PDF override backs it.
+   * Returns { isShared, sharedFromJob, isNoPdf, isManual, hasRealPdf, manualNote, log } or null.
    */
   getCellCreditSource(jobNum, colHeader, weekStart, foreman = '') {
     if (!this.currentLogs || this.currentLogs.length === 0) {
@@ -2946,6 +3000,31 @@ class SafetyEmailsEngine {
 
     if (!cleanJob) return null;
 
+    const buildInfo = (log, isShared, sharedFromJob) => {
+      const meta = this.classifyManualLog(log);
+      return {
+        isShared: Boolean(isShared && sharedFromJob && sharedFromJob !== cleanJob),
+        sharedFromJob: (isShared && sharedFromJob && sharedFromJob !== cleanJob) ? sharedFromJob : null,
+        isNoPdf: meta.isNoPdf,
+        isManual: meta.isManual,
+        hasRealPdf: meta.hasRealPdf,
+        manualNote: meta.cleanNote,
+        log
+      };
+    };
+
+    const pickBest = (candidates) => {
+      if (!candidates || candidates.length === 0) return null;
+      const sorted = [...candidates].sort((a, b) => {
+        const ma = this.classifyManualLog(a);
+        const mb = this.classifyManualLog(b);
+        if (ma.hasRealPdf !== mb.hasRealPdf) return mb.hasRealPdf ? 1 : -1;
+        if (ma.isNoPdf !== mb.isNoPdf) return ma.isNoPdf ? 1 : -1;
+        return 0;
+      });
+      return sorted[0];
+    };
+
     let targetType = 'JHA';
     if (hLower.includes('meeting')) targetType = 'Weekly Safety Meeting';
     else if (hLower.includes('checklist')) targetType = 'Monthly Checklist';
@@ -2954,10 +3033,8 @@ class SafetyEmailsEngine {
       const checklists = this.getMonthlyChecklistsForCrew(cleanJob, cleanWeek, cleanForeman);
       if (checklists.length === 0) return null;
       const first = checklists[0];
-      if (first._sharedFromJob && first._sharedFromJob !== cleanJob) {
-        return { isShared: true, sharedFromJob: first._sharedFromJob, log: first };
-      }
-      return { isShared: false, sharedFromJob: null, log: first };
+      const shared = Boolean(first._sharedFromJob && first._sharedFromJob !== cleanJob);
+      return buildInfo(first, shared, first._sharedFromJob || null);
     }
 
     const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, cleanWeek, cleanForeman, 'week');
@@ -2982,15 +3059,18 @@ class SafetyEmailsEngine {
       const allWeekly = (this.currentLogs || []).filter(l =>
         (l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log') && matchesWeek(l)
       );
-      const direct = allWeekly.find(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
-      if (direct) return { isShared: false, sharedFromJob: null, log: direct };
+      const directPool = allWeekly.filter(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
+      const directBest = pickBest(directPool);
+      const sibPool = allWeekly.filter(l => !this.logMatchesCrew(l, cleanJob, cleanForeman) && isSiblingLog(l));
+      const sibBest = pickBest(sibPool);
 
-      const sib = allWeekly.find(isSiblingLog);
-      if (sib) {
-        const srcJob = String(sib.creditedTo || sib.jobNumber || '').trim();
-        return { isShared: Boolean(srcJob && srcJob !== cleanJob), sharedFromJob: (srcJob && srcJob !== cleanJob) ? srcJob : null, log: sib };
+      if (directBest && (!sibBest || this.classifyManualLog(directBest).hasRealPdf || !this.classifyManualLog(sibBest).hasRealPdf)) {
+        return buildInfo(directBest, false, null);
       }
-      return null;
+      if (sibBest) {
+        return buildInfo(sibBest, true, String(sibBest.creditedTo || sibBest.jobNumber || '').trim());
+      }
+      return directBest ? buildInfo(directBest, false, null) : null;
     }
 
     // Daily JHA
@@ -3015,15 +3095,18 @@ class SafetyEmailsEngine {
     const dayJhas = (this.currentLogs || []).filter(l =>
       (l.type === 'JHA' || l.sheetName === 'JHA Log') && matchesDay(l)
     );
-    const directJha = dayJhas.find(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
-    if (directJha) return { isShared: false, sharedFromJob: null, log: directJha };
+    const directJhaPool = dayJhas.filter(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
+    const directBest = pickBest(directJhaPool);
+    const sibJhaPool = dayJhas.filter(l => !this.logMatchesCrew(l, cleanJob, cleanForeman) && isSiblingLog(l));
+    const sibBest = pickBest(sibJhaPool);
 
-    const sibJha = dayJhas.find(isSiblingLog);
-    if (sibJha) {
-      const srcJob = String(sibJha.creditedTo || sibJha.jobNumber || '').trim();
-      return { isShared: Boolean(srcJob && srcJob !== cleanJob), sharedFromJob: (srcJob && srcJob !== cleanJob) ? srcJob : null, log: sibJha };
+    if (directBest && (!sibBest || this.classifyManualLog(directBest).hasRealPdf || !this.classifyManualLog(sibBest).hasRealPdf)) {
+      return buildInfo(directBest, false, null);
     }
-    return null;
+    if (sibBest) {
+      return buildInfo(sibBest, true, String(sibBest.creditedTo || sibBest.jobNumber || '').trim());
+    }
+    return directBest ? buildInfo(directBest, false, null) : null;
   }
 
   /**
@@ -3856,17 +3939,18 @@ class SafetyEmailsEngine {
       targetType = 'Monthly Checklist';
     }
 
-    // 1. Monthly Checklist handling
+    // 1. Monthly Checklist handling (only real PDF-backed logs)
     if (targetType === 'Monthly Checklist') {
-      const checklists = this.getMonthlyChecklistsForCrew(cleanJob, cleanWeek, cleanForeman);
+      const checklists = this.getMonthlyChecklistsForCrew(cleanJob, cleanWeek, cleanForeman)
+        .filter(l => this.classifyManualLog(l).hasRealPdf);
       if (checklists.length > 0) {
-        // Open the newest one, passing the full group of checklists so pill buttons render
+        // Open the newest one, passing the full group of real PDF checklists so pill buttons render
         this.openPdfViewer(checklists[0], checklists);
         return;
       }
     }
 
-    // 2. Weekly Safety Meeting handling (direct match first, then same-foreman sibling job)
+    // 2. Weekly Safety Meeting handling (direct match first, then same-foreman sibling job; real PDFs only)
     if (targetType === 'Weekly Safety Meeting') {
       const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, cleanWeek, cleanForeman, 'week');
       const findBestWeeklyInPool = (pool) => {
@@ -3901,7 +3985,7 @@ class SafetyEmailsEngine {
 
       const directWeekly = (this.currentLogs || []).filter(l => {
         const isWeekly = l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log';
-        if (!isWeekly) return false;
+        if (!isWeekly || !this.classifyManualLog(l).hasRealPdf) return false;
         return this.logMatchesCrew(l, cleanJob, cleanForeman);
       });
       directWeekly.sort((a, b) => {
@@ -3914,7 +3998,7 @@ class SafetyEmailsEngine {
       if (!bestWeekly && foremanKey) {
         const siblingWeekly = (this.currentLogs || []).filter(l => {
           const isWeekly = l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log';
-          if (!isWeekly) return false;
+          if (!isWeekly || !this.classifyManualLog(l).hasRealPdf) return false;
           const lCred = String(l.creditedTo || '').trim();
           const lJob = String(l.jobNumber || '').trim();
           const lFm = this.normalizeForemanKey(l.foreman);
@@ -3928,7 +4012,7 @@ class SafetyEmailsEngine {
       }
     }
 
-    // 3. Daily JHA handling (direct match first, then same-foreman sibling job for that exact day)
+    // 3. Daily JHA handling (direct match first, then same-foreman sibling job for that exact day; real PDFs only)
     if (targetType === 'JHA') {
       const dayMap = { 'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6 };
       const dateMatch = String(colHeader).match(/(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/);
@@ -3969,7 +4053,7 @@ class SafetyEmailsEngine {
       };
 
       const directJhas = (this.currentLogs || []).filter(l => {
-        if (l.type !== 'JHA' && l.sheetName !== 'JHA Log') return false;
+        if ((l.type !== 'JHA' && l.sheetName !== 'JHA Log') || !this.classifyManualLog(l).hasRealPdf) return false;
         return this.logMatchesCrew(l, cleanJob, cleanForeman);
       });
       directJhas.sort((a, b) => {
@@ -3983,7 +4067,7 @@ class SafetyEmailsEngine {
         const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, cleanWeek, cleanForeman, 'week');
         if (foremanKey) {
           const siblingJhas = (this.currentLogs || []).filter(l => {
-            if (l.type !== 'JHA' && l.sheetName !== 'JHA Log') return false;
+            if ((l.type !== 'JHA' && l.sheetName !== 'JHA Log') || !this.classifyManualLog(l).hasRealPdf) return false;
             const lCred = String(l.creditedTo || '').trim();
             const lJob = String(l.jobNumber || '').trim();
             const lFm = this.normalizeForemanKey(l.foreman);
@@ -4001,7 +4085,13 @@ class SafetyEmailsEngine {
       }
     }
 
-    // 4. Fallback if no matching record found at all: open audit logs modal with pre-filter
+    // 4. Fallback if no real PDF found: open Quick Status Action modal (if editable) or Audit Logs modal
+    if (window.currentRoleMode !== 'view_only') {
+      const ctxVal = (this._lastPdfCellContext && this._lastPdfCellContext.currentCellVal) || '';
+      this._lastPdfCellContext = null;
+      this.openComplianceCellActionModal(cleanJob, colHeader, cleanWeek, cleanForeman, ctxVal);
+      return;
+    }
     this.openSafetyLogsModal();
     if (cleanJob) {
       this.onSearchInput(cleanJob);
@@ -4141,12 +4231,15 @@ class SafetyEmailsEngine {
 
   /**
    * Evaluates whether targetCrew (directly or via a same-foreman sibling job) has a credited
-   * log entry for the given period and reportType, preserving on-time over late.
+   * log entry for the given period and reportType, preserving on-time over late and
+   * real PDF submissions over Manual (No PDF) entries.
    */
   evaluateCrewPeriodCredit(targetCrew, dateStr, reportType, foreman = '') {
     const cleanCrew = String(targetCrew || '').trim();
     const targetDate = this.parseComplianceDate_(dateStr);
-    if (!cleanCrew || !targetDate) return { credited: false, isLate: false, isDirect: false, sharedFromJob: null };
+    if (!cleanCrew || !targetDate) {
+      return { credited: false, isLate: false, isNoPdf: false, hasRealPdf: false, isDirect: false, sharedFromJob: null };
+    }
 
     if (!this.currentLogs || this.currentLogs.length === 0) {
       this.currentLogs = this.extractLogsFromLocalDB();
@@ -4165,9 +4258,13 @@ class SafetyEmailsEngine {
     let hasDirect = false;
     let hasSibling = false;
     let hasOnTime = false;
+    let hasRealPdf = false;
+    let hasNonNoPdf = false;
     let sharedFromJob = null;
 
-    const isLogLate = (l, lDate) => {
+    const isLogLate = (l, lDate, meta) => {
+      if (meta.isManualLate) return true;
+      if (meta.isNoPdf) return false;
       if (isMonthly) return false;
       const recDt = this.parseComplianceDate_(l.dateReceived);
       if (recDt && lDate) {
@@ -4214,22 +4311,33 @@ class SafetyEmailsEngine {
 
       if (!isDirectMatch && !isSibMatch) return;
 
-      const late = isLogLate(l, lDate);
+      const meta = this.classifyManualLog(l);
+      const late = isLogLate(l, lDate, meta);
       if (!late) hasOnTime = true;
+      if (meta.hasRealPdf) {
+        hasRealPdf = true;
+        hasNonNoPdf = true;
+      } else if (!meta.isNoPdf) {
+        hasNonNoPdf = true;
+      }
+
       if (isDirectMatch) {
         hasDirect = true;
       } else {
         hasSibling = true;
-        if (!sharedFromJob || !late) {
+        if (!sharedFromJob || meta.hasRealPdf || !late) {
           sharedFromJob = String(l.creditedTo || l.jobNumber || '').trim() || sharedFromJob;
         }
       }
     });
 
     const credited = hasDirect || hasSibling;
+    const isNoPdf = credited && !hasRealPdf && !hasNonNoPdf;
     return {
       credited,
-      isLate: credited && !hasOnTime,
+      isLate: credited && !isNoPdf && !hasOnTime,
+      isNoPdf,
+      hasRealPdf,
       isDirect: hasDirect,
       sharedFromJob: hasDirect ? null : sharedFromJob
     };
@@ -4247,10 +4355,12 @@ class SafetyEmailsEngine {
    * Re-evaluates a crew's compliance cell (and its same-foreman sibling jobs) for
    * (targetCrew, dateStr, reportType) from current logs and updates safety_compliance immediately.
    */
-  reconcileComplianceCellFromLogs(targetCrew, dateStr, reportType, foreman = '') {
+  reconcileComplianceCellFromLogs(targetCrew, dateStr, reportType, foreman = '', options = {}) {
     const cleanCrew = String(targetCrew || '').trim();
     if (!cleanCrew || !dateStr) return;
 
+    const queueSheetMutations = Boolean(options && options.queueSheetMutations);
+    const forceClearDnwOnTarget = Boolean(options && options.forceClearDnwOnTarget);
     const typeLower = String(reportType || '').toLowerCase();
     const isMonthly = typeLower.includes('checklist') || typeLower.includes('monthly');
     const { siblingJobs } = this.getSiblingJobsForCrew(cleanCrew, dateStr, foreman, isMonthly ? 'month' : 'week');
@@ -4266,14 +4376,16 @@ class SafetyEmailsEngine {
         reportType: reportType,
         status: evalRes.credited ? 'Credited' : 'Uncredited',
         isLate: evalRes.isLate,
+        isNoPdf: evalRes.isNoPdf,
         foreman: foreman,
-        onlyUncreditIfChecked: !evalRes.credited,
-        respectExcusedCells: isSiblingPass || !evalRes.isDirect
+        onlyUncreditIfChecked: !evalRes.credited && !(forceClearDnwOnTarget && !isSiblingPass),
+        respectExcusedCells: isSiblingPass || (!evalRes.isDirect && !(forceClearDnwOnTarget && !isSiblingPass)),
+        queueSheetMutations
       });
     });
   }
 
-  creditComplianceRecordLocally({ crew, originalJob, dateStr, reportType, status, isLate = false, foreman, onlyUncreditIfChecked = false, respectExcusedCells = false }) {
+  creditComplianceRecordLocally({ crew, originalJob, dateStr, reportType, status, isLate = false, isNoPdf = false, foreman, onlyUncreditIfChecked = false, respectExcusedCells = false, queueSheetMutations = false }) {
     if (!window.localDB || !window.localDB.snapshot || !window.localDB.snapshot.tables) return;
     const snap = window.localDB.snapshot;
     const scTable = snap.tables.safety_compliance;
@@ -4319,13 +4431,22 @@ class SafetyEmailsEngine {
       return !s || u === 'N/A' || u === 'DNW' || u === '❌W' || s.includes('🏖️') || u.includes('HOLIDAY');
     };
 
+    const now = new Date();
+    const updatedStamp = now.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' }) + ' ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
     let anyModified = false;
     matchingRows.forEach(matchingRow => {
       const isCredited = (status === 'Credited');
       const weekSun = this.getWeekSundayNoon_(this.parseComplianceDate_(matchingRow['Week Start'] || matchingRow['Week']) || reportDate);
       const weekSatEnd = new Date(weekSun.getFullYear(), weekSun.getMonth(), weekSun.getDate() + 6, 23, 59, 59);
-      const uncreditedMark = (new Date() > weekSatEnd) ? '❌' : '⏳';
-      const markValue = isCredited ? (isLate ? '✅L' : '✅') : uncreditedMark;
+      let uncreditedMark = (now > weekSatEnd) ? '❌' : '⏳';
+      if (isMonthly) {
+        const rowMon = new Date(weekSun.getTime() + 86400000);
+        const monthHasEnded = (now.getFullYear() > rowMon.getFullYear()) ||
+          (now.getFullYear() === rowMon.getFullYear() && now.getMonth() > rowMon.getMonth());
+        uncreditedMark = monthHasEnded ? '❌' : '⏳';
+      }
+      const markValue = isCredited ? (isNoPdf ? '✅*' : (isLate ? '✅L' : '✅')) : uncreditedMark;
 
       let cellKey = '';
       if (typeLower.includes('meeting') || typeLower.includes('weekly')) {
@@ -4337,44 +4458,38 @@ class SafetyEmailsEngine {
         cellKey = days[reportDate.getDay()];
       }
 
+      let rowChanged = false;
+      const updatedFields = {};
       if (cellKey) {
         const currCell = String(matchingRow[cellKey] || '');
         // Never overwrite N/A, DNW, or Holiday cells on sibling/skipped jobs
         if (respectExcusedCells && isExcusedCellValue(currCell)) {
           return;
         }
-        if (isCredited || !onlyUncreditIfChecked || currCell.includes('✅')) {
-          matchingRow[cellKey] = markValue;
-          anyModified = true;
+        const currUp = currCell.trim().toUpperCase();
+        const isCurrentlyOverridden = currCell.includes('✅') || currUp === 'DNW' || currUp === '❌W';
+        if (isCredited || !onlyUncreditIfChecked || isCurrentlyOverridden) {
+          if (matchingRow[cellKey] !== markValue) {
+            matchingRow[cellKey] = markValue;
+            updatedFields[cellKey] = markValue;
+            rowChanged = true;
+            anyModified = true;
+          }
         }
       }
 
+      if (!rowChanged) return;
+
       if (isCredited && foreman && (!matchingRow['Foreman'] || matchingRow['Foreman'].toLowerCase() === 'unknown' || /^\d{3}-\d{2}/.test(matchingRow['Foreman']))) {
         matchingRow['Foreman'] = foreman;
+        updatedFields['Foreman'] = foreman;
       }
 
-      // Recalculate row status
-      const allDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-      let hasMissing = false;
-      let hasPending = false;
-      for (const d of allDays) {
-        const v = String(matchingRow[d] || '');
-        if (v.startsWith('❌') && v.toUpperCase() !== '❌W') hasMissing = true;
-        else if (v.includes('⏳')) hasPending = true;
-      }
-      const wm = String(matchingRow['Weekly Meeting'] || '');
-      if (wm.startsWith('❌') && wm.toUpperCase() !== '❌W') hasMissing = true;
-      else if (wm.includes('⏳')) hasPending = true;
-
-      const mc = String(matchingRow['Monthly Checklist'] || '');
-      if (mc.startsWith('❌') && mc.toUpperCase() !== '❌W') hasMissing = true;
-      else if (mc.includes('⏳')) hasPending = true;
-
-      if (hasMissing) matchingRow['Status'] = 'Missing Reports';
-      else if (hasPending) matchingRow['Status'] = 'Pending';
-      else matchingRow['Status'] = 'Complete';
-
-      matchingRow['Updated'] = new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const nextStatus = this._recomputeComplianceRowStatus(matchingRow);
+      matchingRow['Status'] = nextStatus;
+      matchingRow['Updated'] = updatedStamp;
+      updatedFields['Status'] = nextStatus;
+      updatedFields['Updated'] = updatedStamp;
 
       // Keep scTable.rawGrid synchronized with updated matchingRow
       if (Array.isArray(scTable.rawGrid) && Array.isArray(scTable.headers)) {
@@ -4387,6 +4502,20 @@ class SafetyEmailsEngine {
             if (matchingRow[h] !== undefined) scTable.rawGrid[gridIdx][cIdx] = matchingRow[h];
           });
         }
+      }
+
+      if (queueSheetMutations && window.syncEngine && typeof window.syncEngine.addMutation === 'function') {
+        const rowNum = matchingRow._rowIdx || (scTable.rows.indexOf(matchingRow) + 2);
+        const rJob = String(matchingRow['Job Number'] || matchingRow['Crew'] || targetCrew).trim();
+        const rWeek = String(matchingRow['Week Start'] || matchingRow['Week'] || '').trim();
+        window.syncEngine.addMutation({
+          action: 'UPDATE_ROW',
+          sheetName: scTable.name || 'Safety Compliance',
+          tableKey: 'safety_compliance',
+          itemIdentifier: `${rJob}|${rWeek}`,
+          row: rowNum,
+          updatedFields
+        });
       }
     });
 
@@ -4402,6 +4531,662 @@ class SafetyEmailsEngine {
         window.sheetNavigator.renderSafetyCompliance();
       }
     }
+  }
+
+  /**
+   * Computes standardized Safety Compliance row Status ('Missing Reports' | 'Pending' | 'Complete').
+   */
+  _recomputeComplianceRowStatus(row) {
+    if (!row) return 'Complete';
+    const isMissingVal = (raw) => {
+      const s = String(raw || '').trim();
+      const u = s.toUpperCase();
+      if (u === 'DNW' || u === '❌W' || s.includes('❌W')) return false;
+      return s.startsWith('❌') && !s.includes('⏳');
+    };
+    const isPendingVal = (raw) => String(raw || '').includes('⏳');
+
+    const allDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    let hasMissing = false;
+    let hasPending = false;
+    for (const d of allDays) {
+      const v = row[d];
+      if (isMissingVal(v)) hasMissing = true;
+      else if (isPendingVal(v)) hasPending = true;
+    }
+    const wm = row['Weekly Meeting'];
+    if (isMissingVal(wm)) hasMissing = true;
+    else if (isPendingVal(wm)) hasPending = true;
+
+    const mc = row['Monthly Checklist'];
+    if (isMissingVal(mc)) hasMissing = true;
+    else if (isPendingVal(mc)) hasPending = true;
+
+    if (hasMissing) return 'Missing Reports';
+    if (hasPending) return 'Pending';
+    return 'Complete';
+  }
+
+  /**
+   * Unified click handler for Safety Compliance pills (Crew Cards & Table View).
+   * - Real PDF-backed ✅ / ✅L cells open the PDF viewer immediately (zero extra clicks).
+   * - Missing (❌), Pending (⏳), Did Not Work (DNW), Turned in No PDF (✅*), and manual ✅ cells
+   *   open the Quick Status Action popover so the user can update or undo in 1 click.
+   */
+  handleComplianceCellClick(jobNum, colHeader, weekStart, foreman = '', currentCellVal = '') {
+    this.currentLogs = this.extractLogsFromLocalDB();
+    const cleanVal = String(currentCellVal || '').trim();
+    const isNoPdfCell = cleanVal === '✅*' || cleanVal.includes('*');
+    const creditSrc = this.getCellCreditSource(jobNum, colHeader, weekStart, foreman);
+
+    if (cleanVal.startsWith('✅') && !isNoPdfCell && creditSrc && creditSrc.hasRealPdf && creditSrc.log) {
+      this._lastPdfCellContext = {
+        jobNum: String(jobNum || '').trim(),
+        colHeader: String(colHeader || '').trim(),
+        weekStart: String(weekStart || '').trim(),
+        foreman: String(foreman || '').trim(),
+        currentCellVal: cleanVal
+      };
+      this.openPdfForComplianceCell(jobNum, colHeader, weekStart, foreman);
+      return;
+    }
+
+    this.openComplianceCellActionModal(jobNum, colHeader, weekStart, foreman, cleanVal);
+  }
+
+  /**
+   * Opens the Quick Status Action modal from the currently open PDF Viewer modal header.
+   */
+  openStatusOverrideFromPdfModal() {
+    const ctx = this._lastPdfCellContext;
+    if (!ctx) return;
+    this.closePdfModal();
+    this.openComplianceCellActionModal(ctx.jobNum, ctx.colHeader, ctx.weekStart, ctx.foreman, ctx.currentCellVal);
+  }
+
+  /**
+   * Resolves exact target date, period key, and display label for a Safety Compliance cell.
+   */
+  _resolveComplianceCellMeta(colHeader, weekStart) {
+    const hLower = String(colHeader || '').trim().toLowerCase();
+    const weekSun = this.getWeekSundayNoon_(this.parseComplianceDate_(weekStart) || new Date());
+    const pad2 = n => String(n).padStart(2, '0');
+    const fmtUs = dt => `${pad2(dt.getMonth() + 1)}/${pad2(dt.getDate())}/${dt.getFullYear()}`;
+    const fmtIso = dt => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+
+    if (hLower.includes('meeting') || hLower.includes('weekly')) {
+      const mon = new Date(weekSun.getTime() + 86400000);
+      return {
+        reportType: 'Weekly Safety Meeting',
+        typeTag: 'WEEKLY',
+        colKey: 'Weekly Meeting',
+        itemDate: mon,
+        dateUs: fmtUs(mon),
+        periodKey: fmtIso(weekSun),
+        weekSun,
+        label: `Weekly Safety Meeting (Week of ${fmtUs(weekSun)})`,
+        icon: '🗣️'
+      };
+    }
+    if (hLower.includes('checklist') || hLower.includes('monthly')) {
+      const mon = new Date(weekSun.getTime() + 86400000);
+      const monthName = mon.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+      const ymKey = `${mon.getFullYear()}-${pad2(mon.getMonth() + 1)}`;
+      return {
+        reportType: 'Monthly Checklist',
+        typeTag: 'MONTHLY',
+        colKey: 'Monthly Checklist',
+        itemDate: mon,
+        dateUs: fmtUs(mon),
+        periodKey: ymKey,
+        weekSun,
+        label: `Monthly Inspection (${monthName})`,
+        icon: '🚛'
+      };
+    }
+
+    const dayIdxMap = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+    const dayFullMap = { sun: 'Sunday', mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday' };
+    const dIdx = dayIdxMap[hLower] !== undefined ? dayIdxMap[hLower] : 1;
+    const dayDt = new Date(weekSun.getFullYear(), weekSun.getMonth(), weekSun.getDate() + dIdx, 12, 0, 0);
+    const colKey = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dIdx];
+    return {
+      reportType: 'JHA',
+      typeTag: 'JHA',
+      colKey,
+      itemDate: dayDt,
+      dateUs: fmtUs(dayDt),
+      periodKey: fmtIso(dayDt),
+      weekSun,
+      label: `${dayFullMap[hLower] || colKey} JHA (${fmtUs(dayDt)})`,
+      icon: '📋'
+    };
+  }
+
+  /**
+   * Opens the Quick Status Action popover/modal for updating a Safety Compliance cell
+   * to Received (On Time), Received (Late), Turned in (No PDF), Did Not Work (DNW), or Revert.
+   */
+  openComplianceCellActionModal(jobNum, colHeader, weekStart, foreman = '', currentCellVal = '') {
+    if (window.currentRoleMode === 'view_only') {
+      if (typeof this.showToast === 'function') {
+        this.showToast('🔒 View Only mode — status edits are disabled.', true);
+      }
+      return;
+    }
+
+    const existing = document.getElementById('compliance-cell-action-modal');
+    if (existing) existing.remove();
+
+    const cleanJob = String(jobNum || '').trim();
+    const cleanForeman = String(foreman || '').trim() || this.lookupForemanForCrew(cleanJob);
+    const cleanVal = String(currentCellVal || '').trim();
+    const meta = this._resolveComplianceCellMeta(colHeader, weekStart);
+    const creditSrc = this.getCellCreditSource(cleanJob, meta.colKey, weekStart, cleanForeman);
+    const scope = meta.reportType === 'Monthly Checklist' ? 'month' : 'week';
+    const { siblingJobs } = this.getSiblingJobsForCrew(cleanJob, weekStart, cleanForeman, scope);
+    const sibList = Array.from(siblingJobs);
+
+    const upperVal = cleanVal.toUpperCase();
+    const isDnw = upperVal === 'DNW' || upperVal === '❌W' || cleanVal.includes('❌W');
+    const isNoPdf = cleanVal === '✅*' || cleanVal.includes('*') || Boolean(creditSrc && creditSrc.isNoPdf);
+    const isLate = cleanVal === '✅L' || (cleanVal.startsWith('✅') && cleanVal.includes('L'));
+    const isOnTime = cleanVal.startsWith('✅') && !isNoPdf && !isLate;
+    const canRevert = isDnw || isNoPdf || Boolean(creditSrc && creditSrc.isManual) || (cleanVal.startsWith('✅') && !(creditSrc && creditSrc.hasRealPdf));
+    const existingNote = (creditSrc && creditSrc.manualNote) ? creditSrc.manualNote : '';
+
+    let statusPillHtml = `<span style="background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">❌ Missing</span>`;
+    if (isNoPdf) {
+      statusPillHtml = `<span style="background: rgba(20, 184, 166, 0.18); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.45); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">📄 Turned in (No PDF)</span>`;
+    } else if (isLate) {
+      statusPillHtml = `<span style="background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">✅L Received (Late)</span>`;
+    } else if (isOnTime) {
+      statusPillHtml = `<span style="background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">✅ Received (On Time)</span>`;
+    } else if (isDnw) {
+      statusPillHtml = `<span style="background: rgba(100, 116, 139, 0.22); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">🚫 Did Not Work</span>`;
+    } else if (cleanVal.includes('⏳')) {
+      statusPillHtml = `<span style="background: rgba(245, 158, 11, 0.15); color: #facc15; border: 1px solid rgba(245, 158, 11, 0.4); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">⏳ Pending</span>`;
+    }
+
+    const modal = document.createElement('div');
+    modal.id = 'compliance-cell-action-modal';
+    modal.className = 'modal-overlay';
+    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); z-index: 99992; display: flex; align-items: center; justify-content: center; padding: 16px;';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    const activeRing = (isActive, color) => isActive ? `box-shadow: 0 0 0 2px ${color};` : '';
+
+    modal.innerHTML = `
+      <div style="background: var(--bg-secondary, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 11px; max-width: 470px; width: 100%; box-shadow: 0 22px 55px rgba(0, 0, 0, 0.6); overflow: hidden;">
+        <div style="padding: 13px 18px; border-bottom: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+          <div style="min-width: 0;">
+            <div style="font-size: 14px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 6px;">
+              <span>${meta.icon}</span>
+              <span>${this.escapeHtml(meta.label)}</span>
+            </div>
+            <div style="margin-top: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span style="font-size: 12px; font-weight: 700; color: #f472b6;">👑 ${this.escapeHtml(cleanForeman || 'Unassigned')}</span>
+              <span style="font-family: monospace; font-weight: 800; font-size: 11.5px; color: #60a5fa; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(96, 165, 250, 0.35); border-radius: 4px; padding: 1px 6px;">${this.escapeHtml(cleanJob)}</span>
+              ${statusPillHtml}
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px; flex-shrink: 0;" onclick="document.getElementById('compliance-cell-action-modal')?.remove()">✕</button>
+        </div>
+
+        <div style="padding: 15px 18px; display: flex; flex-direction: column; gap: 11px;">
+          ${creditSrc && creditSrc.isShared && creditSrc.sharedFromJob ? `
+            <div style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; padding: 7px 10px; font-size: 11.5px; color: #7dd3fc;">
+              🔗 Currently credited via sibling job <strong>${this.escapeHtml(creditSrc.sharedFromJob)}</strong> (same crew).
+            </div>
+          ` : ''}
+
+          <div>
+            <label for="comp-override-note" style="font-size: 11px; font-weight: 700; color: var(--text-muted, #94a3b8); display: block; margin-bottom: 4px;">
+              Optional Note (saved in audit log &amp; tooltip)
+            </label>
+            <input type="text" id="comp-override-note" value="${this.escapeHtml(existingNote)}" placeholder="e.g. Texted photo, EcoOnline glitch, Rain day..." style="width: 100%; box-sizing: border-box; background: var(--bg-primary, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 6px; padding: 7px 10px; color: #f8fafc; font-size: 12px;">
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 7px;">
+            <button type="button" id="btn-comp-action-received" style="text-align: left; padding: 10px 13px; border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.14); color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; ${activeRing(isOnTime, '#10b981')}">
+              <span style="font-size: 13px; font-weight: 800; color: #34d399;">✅ Received (On Time)</span>
+              <span style="font-size: 11px; color: #cbd5e1;">Marks compliant &amp; survives recalculations${sibList.length > 0 ? ` · also credits ${this.escapeHtml(sibList.join(', '))}` : ''}</span>
+            </button>
+
+            <button type="button" id="btn-comp-action-late" style="text-align: left; padding: 10px 13px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; ${activeRing(isLate, '#f59e0b')}">
+              <span style="font-size: 13px; font-weight: 800; color: #fbbf24;">✅L Received (Late)</span>
+              <span style="font-size: 11px; color: #cbd5e1;">Marks received late (partial credit on Report Card)${sibList.length > 0 ? ` · also credits ${this.escapeHtml(sibList.join(', '))}` : ''}</span>
+            </button>
+
+            <button type="button" id="btn-comp-action-nopdf" style="text-align: left; padding: 10px 13px; border-radius: 8px; border: 1px solid rgba(20, 184, 166, 0.5); background: rgba(20, 184, 166, 0.14); color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; ${activeRing(isNoPdf, '#14b8a6')}">
+              <span style="font-size: 13px; font-weight: 800; color: #2dd4bf;">📄 Turned in — Did Not Receive PDF</span>
+              <span style="font-size: 11px; color: #cbd5e1;">Full compliant credit (✅*); auto-upgrades to PDF if email arrives later</span>
+            </button>
+
+            <div style="border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(100, 116, 139, 0.12); border-radius: 8px; padding: 10px 13px; display: flex; flex-direction: column; gap: 7px; ${activeRing(isDnw, '#94a3b8')}">
+              <button type="button" id="btn-comp-action-dnw" style="text-align: left; padding: 0; border: none; background: transparent; color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; width: 100%;">
+                <span style="font-size: 13px; font-weight: 800; color: #e2e8f0;">🚫 Did Not Work (DNW)</span>
+                <span style="font-size: 11px; color: #94a3b8;">Excuses ${this.escapeHtml(cleanJob)} from missing reports &amp; Foreman Grade${meta.reportType === 'Monthly Checklist' ? ' (all weeks this month)' : ''}</span>
+              </button>
+              ${sibList.length > 0 ? `
+                <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1; cursor: pointer; padding-top: 4px; border-top: 1px dashed rgba(148, 163, 184, 0.25);">
+                  <input type="checkbox" id="comp-override-dnw-siblings" style="accent-color: #94a3b8;">
+                  <span>Also mark ${this.escapeHtml(cleanForeman)}'s other active job(s) (${this.escapeHtml(sibList.join(', '))}) as DNW</span>
+                </label>
+              ` : ''}
+            </div>
+
+            ${canRevert ? `
+              <button type="button" id="btn-comp-action-revert" style="text-align: left; padding: 9px 13px; border-radius: 8px; border: 1px dashed rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.08); color: #fca5a5; cursor: pointer; display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700;">
+                <span>↩ Revert Manual Override (Restore Automatic Status)</span>
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div style="padding: 10px 18px; border-top: 1px solid var(--border-color, #334155); display: flex; align-items: center; justify-content: space-between; gap: 8px; background: rgba(15, 23, 42, 0.35);">
+          <button type="button" class="btn btn-secondary" style="font-size: 11.5px; padding: 5px 10px;" onclick="document.getElementById('compliance-cell-action-modal')?.remove(); window.safetyComplianceEngine.openSafetyLogsModal(); window.safetyComplianceEngine.onSearchInput('${this.escapeJs(cleanJob)}');">
+            📋 View Logs &amp; PDFs
+          </button>
+          <button type="button" class="btn btn-secondary" style="font-size: 12px; padding: 5px 12px;" onclick="document.getElementById('compliance-cell-action-modal')?.remove()">
+            Cancel
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    const runAction = (action) => {
+      const noteVal = document.getElementById('comp-override-note')?.value.trim() || '';
+      const applyDnwToSiblings = Boolean(document.getElementById('comp-override-dnw-siblings')?.checked);
+      modal.remove();
+      this.applyComplianceCellOverride({
+        jobNum: cleanJob,
+        colHeader: meta.colKey,
+        weekStart,
+        foreman: cleanForeman,
+        action,
+        note: noteVal,
+        applyDnwToSiblings
+      });
+    };
+
+    document.getElementById('btn-comp-action-received')?.addEventListener('click', () => runAction('received'));
+    document.getElementById('btn-comp-action-late')?.addEventListener('click', () => runAction('late'));
+    document.getElementById('btn-comp-action-nopdf')?.addEventListener('click', () => runAction('no_pdf'));
+    document.getElementById('btn-comp-action-dnw')?.addEventListener('click', () => runAction('dnw'));
+    document.getElementById('btn-comp-action-revert')?.addEventListener('click', () => runAction('revert'));
+  }
+
+  /**
+   * Upserts a deterministic manual log entry into jha_log / weekly_safety_log / monthly_checklist_log
+   * and queues an ADD_ROW upsert mutation to Google Sheets so it survives all future recalculations.
+   */
+  _upsertManualSafetyLog({ meta, jobNum, foreman, mode, note = '' }) {
+    if (!window.localDB || !window.localDB.snapshot || !window.localDB.snapshot.tables) return null;
+    const snap = window.localDB.snapshot;
+    const pad2 = n => String(n).padStart(2, '0');
+    const fmtUs = dt => `${pad2(dt.getMonth() + 1)}/${pad2(dt.getDate())}/${dt.getFullYear()}`;
+    const fmtUsTime = dt => `${fmtUs(dt)} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+
+    const cleanJob = String(jobNum || '').trim();
+    const cleanForeman = String(foreman || '').trim() || this.lookupForemanForCrew(cleanJob) || 'UNKNOWN';
+    const emailId = `MANUAL_${meta.typeTag}_${cleanJob}_${meta.periodKey}`;
+    const now = new Date();
+
+    // Compute Date Received so both Apps Script isReportLate() and Foreman Report Card grace window match intent
+    let receivedDt = new Date(meta.itemDate.getFullYear(), meta.itemDate.getMonth(), meta.itemDate.getDate(), 12, 0, 0);
+    if (mode === 'late') {
+      if (meta.reportType === 'Monthly Checklist') {
+        const afterGrace = new Date(meta.itemDate.getFullYear(), meta.itemDate.getMonth() + 1, 8, 12, 0, 0);
+        receivedDt = (now.getTime() > afterGrace.getTime()) ? now : afterGrace;
+      } else {
+        const nextWeekMon = new Date(meta.weekSun.getFullYear(), meta.weekSun.getMonth(), meta.weekSun.getDate() + 8, 12, 0, 0);
+        receivedDt = (now.getTime() > nextWeekMon.getTime()) ? now : nextWeekMon;
+      }
+    }
+
+    const cleanNote = String(note || '').trim();
+    let tagPrefix = '[MANUAL]';
+    let subjectLabel = `Manual Entry — ${meta.label}`;
+    let sourceLabel = 'Manual';
+    if (mode === 'no_pdf') {
+      tagPrefix = '[NO_PDF]';
+      subjectLabel = `Turned in (No PDF) — ${meta.label}`;
+      sourceLabel = 'Manual (No PDF)';
+    } else if (mode === 'late') {
+      tagPrefix = '[MANUAL_LATE]';
+      subjectLabel = `Manual Entry (Late) — ${meta.label}`;
+      sourceLabel = 'Manual';
+    }
+    const finalNotes = cleanNote ? `${tagPrefix} ${cleanNote}` : tagPrefix;
+
+    let tblKey = 'jha_log';
+    let sheetName = 'JHA Log';
+    let rowObj = {};
+
+    if (meta.reportType === 'JHA') {
+      tblKey = 'jha_log';
+      sheetName = 'JHA Log';
+      rowObj = {
+        'Date Received': fmtUsTime(receivedDt),
+        'Date Created': meta.dateUs,
+        'Job Number': cleanJob,
+        'Foreman': cleanForeman,
+        'Email Subject': subjectLabel,
+        'Email ID': emailId,
+        'Source': sourceLabel,
+        'Status': 'Credited',
+        'Credited To': cleanJob,
+        'Notes': finalNotes
+      };
+    } else if (meta.reportType === 'Weekly Safety Meeting') {
+      tblKey = 'weekly_safety_log';
+      sheetName = 'Weekly Safety Log';
+      rowObj = {
+        'Date Received': fmtUsTime(receivedDt),
+        'Week Of': meta.dateUs,
+        'Job Number': cleanJob,
+        'Foreman': cleanForeman,
+        'Email Subject': subjectLabel,
+        'Email ID': emailId,
+        'Status': 'Credited',
+        'Credited To': cleanJob,
+        'Notes': finalNotes
+      };
+    } else {
+      tblKey = 'monthly_checklist_log';
+      sheetName = 'Monthly Checklist Log';
+      rowObj = {
+        'Date Received': fmtUsTime(receivedDt),
+        'Report Date': meta.dateUs,
+        'Job Number': cleanJob,
+        'Foreman': cleanForeman,
+        'Vehicle Number': '',
+        'Email Subject': subjectLabel,
+        'Email ID': emailId,
+        'Status': 'Credited',
+        'Credited To': cleanJob,
+        'Has Equipment Issues': 'No',
+        'Notes': finalNotes
+      };
+    }
+
+    if (!snap.tables[tblKey]) {
+      snap.tables[tblKey] = {
+        name: sheetName,
+        headers: Object.keys(rowObj),
+        rows: [],
+        rawGrid: [Object.keys(rowObj)]
+      };
+    }
+    const tbl = snap.tables[tblKey];
+    if (!Array.isArray(tbl.rows)) tbl.rows = [];
+    if (!Array.isArray(tbl.headers) || tbl.headers.length === 0) {
+      tbl.headers = Object.keys(rowObj);
+    }
+
+    const existingIdx = tbl.rows.findIndex(r => String(r['Email ID'] || r.email_id || '').trim().toUpperCase() === emailId.toUpperCase());
+    if (existingIdx !== -1) {
+      Object.assign(tbl.rows[existingIdx], rowObj);
+    } else {
+      rowObj._rowIdx = tbl.rows.length + 2;
+      tbl.rows.push(rowObj);
+    }
+
+    tbl.rawGrid = [
+      tbl.headers,
+      ...tbl.rows.map(r => tbl.headers.map(h => (r[h] !== undefined && r[h] !== null) ? String(r[h]) : ''))
+    ];
+    tbl.rowCount = tbl.rows.length;
+
+    if (typeof window.localDB.markTableDirty === 'function') {
+      window.localDB.markTableDirty(tblKey);
+    }
+
+    if (window.syncEngine && typeof window.syncEngine.addMutation === 'function') {
+      window.syncEngine.addMutation({
+        action: 'ADD_ROW',
+        sheetName,
+        tableKey: tblKey,
+        itemIdentifier: emailId,
+        rowData: rowObj
+      });
+    }
+
+    return { emailId, tblKey, sheetName, rowObj };
+  }
+
+  /**
+   * Removes any manual log entry matching (jobNum, period) locally and queues DELETE_ROW to Google Sheets.
+   */
+  _removeManualSafetyLog({ meta, jobNum }) {
+    if (!window.localDB || !window.localDB.snapshot || !window.localDB.snapshot.tables) return false;
+    const snap = window.localDB.snapshot;
+    const cleanJob = String(jobNum || '').trim();
+    const expectedId = `MANUAL_${meta.typeTag}_${cleanJob}_${meta.periodKey}`.toUpperCase();
+
+    let tblKey = 'jha_log';
+    let sheetName = 'JHA Log';
+    if (meta.reportType === 'Weekly Safety Meeting') {
+      tblKey = 'weekly_safety_log';
+      sheetName = 'Weekly Safety Log';
+    } else if (meta.reportType === 'Monthly Checklist') {
+      tblKey = 'monthly_checklist_log';
+      sheetName = 'Monthly Checklist Log';
+    }
+
+    const tbl = snap.tables[tblKey];
+    if (!tbl || !Array.isArray(tbl.rows)) return false;
+
+    const removedIds = [];
+    for (let i = tbl.rows.length - 1; i >= 0; i--) {
+      const r = tbl.rows[i];
+      const rEmailId = String(r['Email ID'] || r.email_id || '').trim();
+      const rEmailUp = rEmailId.toUpperCase();
+      const isExactId = rEmailUp === expectedId;
+      const isLegacyManualForSlot = rEmailUp.startsWith('MANUAL_') &&
+        (String(r['Credited To'] || r['Job Number'] || '').trim().toLowerCase() === cleanJob.toLowerCase()) &&
+        (() => {
+          const d = this.parseComplianceDate_(r['Date Created'] || r['Week Of'] || r['Report Date'] || '');
+          if (!d) return false;
+          if (meta.reportType === 'Monthly Checklist') {
+            return d.getMonth() === meta.itemDate.getMonth() && d.getFullYear() === meta.itemDate.getFullYear();
+          }
+          if (meta.reportType === 'Weekly Safety Meeting') {
+            return this.isSameComplianceWeek_(d, meta.itemDate);
+          }
+          return this.isSameComplianceWeek_(d, meta.itemDate) && d.getDay() === meta.itemDate.getDay();
+        })();
+
+      if (isExactId || isLegacyManualForSlot) {
+        const rowNum = r._rowIdx || (i + 2);
+        tbl.rows.splice(i, 1);
+        removedIds.push({ emailId: rEmailId || expectedId, rowNum });
+      }
+    }
+
+    if (removedIds.length === 0) return false;
+
+    tbl.rows.forEach((r, idx) => { r._rowIdx = idx + 2; });
+    if (Array.isArray(tbl.headers) && tbl.headers.length > 0) {
+      tbl.rawGrid = [
+        tbl.headers,
+        ...tbl.rows.map(r => tbl.headers.map(h => (r[h] !== undefined && r[h] !== null) ? String(r[h]) : ''))
+      ];
+    }
+    tbl.rowCount = tbl.rows.length;
+
+    if (typeof window.localDB.markTableDirty === 'function') {
+      window.localDB.markTableDirty(tblKey);
+    }
+
+    if (window.syncEngine && typeof window.syncEngine.addMutation === 'function') {
+      removedIds.forEach(item => {
+        window.syncEngine.addMutation({
+          action: 'DELETE_ROW',
+          sheetName,
+          tableKey: tblKey,
+          itemIdentifier: item.emailId,
+          row: item.rowNum
+        });
+      });
+    }
+
+    return true;
+  }
+
+  /**
+   * Applies a manual Safety Compliance cell status change ('received' | 'late' | 'no_pdf' | 'dnw' | 'revert'),
+   * persists to localDB + Google Sheets outbox, propagates to sibling jobs & full month as appropriate,
+   * and immediately refreshes Safety Compliance, Tasks, SMS badges, and Foreman Report Cards.
+   */
+  applyComplianceCellOverride({ jobNum, colHeader, weekStart, foreman = '', action, note = '', applyDnwToSiblings = false }) {
+    if (!window.localDB || !window.localDB.snapshot || !window.localDB.snapshot.tables) return;
+    const snap = window.localDB.snapshot;
+    const scTable = snap.tables.safety_compliance;
+    if (!scTable || !Array.isArray(scTable.rows)) return;
+
+    const cleanJob = String(jobNum || '').trim();
+    const cleanForeman = String(foreman || '').trim() || this.lookupForemanForCrew(cleanJob);
+    const meta = this._resolveComplianceCellMeta(colHeader, weekStart);
+    const isMonthly = meta.reportType === 'Monthly Checklist';
+    const scope = isMonthly ? 'month' : 'week';
+    const { siblingJobs } = this.getSiblingJobsForCrew(cleanJob, weekStart, cleanForeman, scope);
+
+    if (action === 'received' || action === 'late' || action === 'no_pdf') {
+      this._upsertManualSafetyLog({
+        meta,
+        jobNum: cleanJob,
+        foreman: cleanForeman,
+        mode: action,
+        note
+      });
+      this.currentLogs = this.extractLogsFromLocalDB();
+      this.reconcileComplianceCellFromLogs(cleanJob, meta.dateUs, meta.reportType, cleanForeman, {
+        queueSheetMutations: true,
+        forceClearDnwOnTarget: true
+      });
+    } else if (action === 'dnw') {
+      // Remove any prior manual log on target job (and siblings if applying DNW to all jobs)
+      const targetJobs = applyDnwToSiblings ? [cleanJob, ...Array.from(siblingJobs)] : [cleanJob];
+      targetJobs.forEach(j => this._removeManualSafetyLog({ meta, jobNum: j }));
+      this.currentLogs = this.extractLogsFromLocalDB();
+
+      const targetMon = new Date(meta.weekSun.getTime() + 86400000);
+      const now = new Date();
+      const updatedStamp = now.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' }) + ' ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const targetJobSet = new Set(targetJobs.map(j => j.toLowerCase()));
+
+      let modifiedAny = false;
+      scTable.rows.forEach((row, rIdx) => {
+        const rJob = String(row['Job Number'] || row['Job #'] || row['Crew'] || '').trim();
+        if (!rJob || !targetJobSet.has(rJob.toLowerCase())) return;
+        const wDate = this.parseComplianceDate_(row['Week Start'] || row['Week']);
+        if (!wDate) return;
+
+        let matchesRow = false;
+        if (isMonthly) {
+          const rowMon = new Date(this.getWeekSundayNoon_(wDate).getTime() + 86400000);
+          matchesRow = rowMon.getMonth() === targetMon.getMonth() && rowMon.getFullYear() === targetMon.getFullYear();
+        } else {
+          matchesRow = this.isSameComplianceWeek_(wDate, meta.weekSun);
+        }
+        if (!matchesRow) return;
+
+        row[meta.colKey] = 'DNW';
+        const nextStatus = this._recomputeComplianceRowStatus(row);
+        row['Status'] = nextStatus;
+        row['Updated'] = updatedStamp;
+        modifiedAny = true;
+
+        if (Array.isArray(scTable.rawGrid) && Array.isArray(scTable.headers)) {
+          const gridIdx = (row._rowIdx && row._rowIdx > 1) ? (row._rowIdx - 1) : (rIdx + 1);
+          if (gridIdx > 0 && scTable.rawGrid[gridIdx]) {
+            scTable.headers.forEach((h, cIdx) => {
+              if (row[h] !== undefined) scTable.rawGrid[gridIdx][cIdx] = row[h];
+            });
+          }
+        }
+
+        if (window.syncEngine && typeof window.syncEngine.addMutation === 'function') {
+          const rowNum = row._rowIdx || (rIdx + 2);
+          const rWeek = String(row['Week Start'] || row['Week'] || '').trim();
+          window.syncEngine.addMutation({
+            action: 'UPDATE_ROW',
+            sheetName: scTable.name || 'Safety Compliance',
+            tableKey: 'safety_compliance',
+            itemIdentifier: `${rJob}|${rWeek}`,
+            row: rowNum,
+            updatedFields: {
+              [meta.colKey]: 'DNW',
+              'Status': nextStatus,
+              'Updated': updatedStamp
+            }
+          });
+        }
+      });
+
+      if (modifiedAny) {
+        if (typeof window.localDB.markTableDirty === 'function') {
+          window.localDB.markTableDirty('safety_compliance');
+        }
+        if (typeof window.localDB.persistSnapshot === 'function') {
+          window.localDB.persistSnapshot(snap);
+        }
+      }
+
+      // If target job had donated a manual log to siblings before switching to DNW, reconcile siblings too
+      if (!applyDnwToSiblings && siblingJobs.size > 0) {
+        Array.from(siblingJobs).forEach(sJob => {
+          this.reconcileComplianceCellFromLogs(sJob, meta.dateUs, meta.reportType, cleanForeman, {
+            queueSheetMutations: true
+          });
+        });
+      }
+    } else if (action === 'revert') {
+      // Remove manual log on this job; if credit was shared from a sibling's manual entry, remove that too
+      const creditSrc = this.getCellCreditSource(cleanJob, meta.colKey, weekStart, cleanForeman);
+      this._removeManualSafetyLog({ meta, jobNum: cleanJob });
+      if (creditSrc && creditSrc.isShared && creditSrc.isManual && creditSrc.sharedFromJob) {
+        this._removeManualSafetyLog({ meta, jobNum: creditSrc.sharedFromJob });
+      }
+      this.currentLogs = this.extractLogsFromLocalDB();
+      this.reconcileComplianceCellFromLogs(cleanJob, meta.dateUs, meta.reportType, cleanForeman, {
+        queueSheetMutations: true,
+        forceClearDnwOnTarget: true
+      });
+    }
+
+    // Persist snapshot & refresh all downstream views immediately (Crew Cards, Table, Tasks, Report Card)
+    if (typeof window.localDB.persistSnapshot === 'function') {
+      window.localDB.persistSnapshot(snap);
+    }
+    if (window.sheetNavigator && typeof window.sheetNavigator.renderSafetyCompliance === 'function') {
+      window.sheetNavigator.renderSafetyCompliance();
+    }
+    if (window.tasksEngine && typeof window.tasksEngine.renderTasks === 'function') {
+      try { window.tasksEngine.renderTasks(); } catch (eTask) {}
+    }
+    if (window.foremanReportCardEngine) {
+      window.foremanReportCardEngine.cachedModel = null;
+      if (typeof window.foremanReportCardEngine.isWorkspaceVisible === 'function' && window.foremanReportCardEngine.isWorkspaceVisible()) {
+        window.foremanReportCardEngine.renderWorkspace({ preservePage: true });
+      }
+    }
+    if (window.syncEngine && typeof window.syncEngine.renderOutboxBadge === 'function') {
+      window.syncEngine.renderOutboxBadge();
+    }
+
+    const actionLabels = {
+      received: '✅ Received (On Time)',
+      late: '✅L Received (Late)',
+      no_pdf: '📄 Turned in (No PDF)',
+      dnw: '🚫 Did Not Work (DNW)',
+      revert: '↩ Reverted to Automatic Status'
+    };
+    this.showToast(`${actionLabels[action] || 'Updated'} — ${cleanJob} · ${meta.label}`);
   }
 
   /**
@@ -4749,6 +5534,9 @@ class SafetyEmailsEngine {
     const all = [];
 
     function buildLogUrl(subject, emailId, jobNum, type) {
+      if (emailId && String(emailId).trim().toUpperCase().startsWith('MANUAL_')) {
+        return '';
+      }
       if (subject && String(subject).trim()) {
         return `https://mail.google.com/mail/#search/${encodeURIComponent('subject:"' + String(subject).trim() + '"')}`;
       }
@@ -4803,6 +5591,7 @@ class SafetyEmailsEngine {
           })(),
           subject: subject,
           emailId: emailId,
+          source: r['Source'] || r.source || '',
           gmailUrl: buildLogUrl(subject, emailId, jobNum, 'JHA'),
           status: r['Status'] || 'Credited',
           creditedTo: r['Credited To'] || '',

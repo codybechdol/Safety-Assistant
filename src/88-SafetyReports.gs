@@ -3599,6 +3599,18 @@ function buildComplianceCellNote(cellType, dayDate, statusIcon, details) {
 
     }
 
+    if (details.isNoPdf) {
+
+      lines.push('📄 Turned in — PDF not received (manually verified)');
+
+    }
+
+    if (details.manualNote) {
+
+      lines.push('📝 Note: ' + details.manualNote);
+
+    }
+
     if (details.completedBeforeMonthEnd) {
 
       var compDateStr = details.actualEndDate ? Utilities.formatDate(new Date(details.actualEndDate), tz, 'MM/dd/yyyy') : '';
@@ -3650,7 +3662,13 @@ function getIconExplanation(icon, cellType, details) {
 
 
 
-  if (iconStr === '\u2705') {
+  if (iconStr === '\u2705*') {
+
+    return (details && details.sharedFromJob)
+      ? '\u2705* Turned in - PDF not received (shared from sibling job ' + details.sharedFromJob + ')'
+      : '\u2705* Turned in - PDF not received (manually verified)';
+
+  } else if (iconStr === '\u2705') {
 
     return (details && details.sharedFromJob)
       ? '\u2705 Received on time (shared from sibling job ' + details.sharedFromJob + ')'
@@ -3726,6 +3744,39 @@ function getIconExplanation(icon, cellType, details) {
 
   return iconStr + ' (unknown status)';
 
+}
+
+
+
+/**
+ * Classifies whether a safety log entry is a manual override (Received, Late, or Turned in - No PDF)
+ * vs. a real email/PDF submission, so real PDFs auto-upgrade No-PDF entries on recalculation.
+ */
+function classifyManualLogEntry_(emailId, source, notes) {
+  var idStr = String(emailId || '').trim().toUpperCase();
+  var srcStr = String(source || '').trim().toLowerCase();
+  var notesStr = String(notes || '').trim();
+  var notesUpper = notesStr.toUpperCase();
+  var isNoPdf = (idStr.indexOf('MANUAL_NOPDF_') === 0) ||
+                (srcStr.indexOf('no pdf') !== -1) ||
+                (notesUpper.indexOf('[NO_PDF]') !== -1);
+  var isManualLate = (idStr.indexOf('MANUAL_LATE_') === 0) ||
+                     (notesUpper.indexOf('[MANUAL_LATE]') !== -1);
+  var isManual = isNoPdf || isManualLate ||
+                 (idStr.indexOf('MANUAL_') === 0) ||
+                 (srcStr.indexOf('manual') === 0);
+  var cleanNote = notesStr
+    .replace(/\[NO_PDF\]/gi, '')
+    .replace(/\[MANUAL_LATE\]/gi, '')
+    .replace(/\[MANUAL\]/gi, '')
+    .trim();
+  return {
+    isManual: isManual,
+    isNoPdf: isNoPdf,
+    isManualLate: isManualLate,
+    hasRealPdf: !isManual,
+    cleanNote: cleanNote
+  };
 }
 
 
@@ -4028,19 +4079,17 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
 
 
-  // === LOAD EXISTING COMPLIANCE DATA FOR PAST WEEKS ===
+  // === LOAD EXISTING COMPLIANCE DATA (CURRENT & PAST WEEKS) ===
 
-  // For past weeks, we need to PRESERVE the existing N/A values from the sheet
+  // For past weeks: preserve N/A, DNW, and holiday cells because schedules change week-to-week.
 
-  // because work schedules can change week to week (e.g., Mon-Fri to Mon-Thu)
+  // For current week: preserve manual DNW (Did Not Work) overrides while still applying live Job Tracking schedules.
 
-  var existingComplianceData = {};
+  var existingComplianceData = loadExistingComplianceForWeek(ss, weekBounds.weekStart, tz, cachedComplianceData);
 
-  if (!isCurrentWeek) {
+  if (Object.keys(existingComplianceData).length > 0) {
 
-    existingComplianceData = loadExistingComplianceForWeek(ss, weekBounds.weekStart, tz, cachedComplianceData);
-
-    Logger.log("calculateComplianceFromLogs: Loaded existing data for " + Object.keys(existingComplianceData).length + " crews (past week - preserving N/A values)");
+    Logger.log("calculateComplianceFromLogs: Loaded existing data for " + Object.keys(existingComplianceData).length + " crews (isCurrentWeek=" + isCurrentWeek + ")");
 
   }
 
@@ -4050,6 +4099,8 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
   var crewCompliance = {};
 
+  var initDayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
   for (var c = 0; c < crews.length; c++) {
 
     var crewJob = crews[c];
@@ -4058,9 +4109,9 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
 
 
-    // For CURRENT week: Use Config skipDays settings
+    // For CURRENT week: Use Config skipDays settings + preserve any manual DNW overrides
 
-    // For PAST weeks: Preserve existing N/A values from the sheet (work schedules can change)
+    // For PAST weeks: Preserve existing N/A, DNW, and holiday values from the sheet
 
     var skipDays, skipWeeklyMeeting, skipMonthlyChecklist;
 
@@ -4072,13 +4123,15 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
     var dnwWeeklyMeeting = false;
 
+    var dnwMonthlyChecklist = false;
+
     var foreman = '';
 
 
 
     if (isCurrentWeek) {
 
-      // CURRENT WEEK: Use current Config settings
+      // CURRENT WEEK: Use current Config settings (clone skipDays array so cache is never mutated)
 
       var crewConfig = config[crewJob] || {
 
@@ -4090,13 +4143,53 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       };
 
-      skipDays = crewConfig.skipDays;
+      skipDays = (crewConfig.skipDays || [true, false, false, false, false, false, true]).slice();
 
-      skipWeeklyMeeting = crewConfig.skipWeeklyMeeting;
+      skipWeeklyMeeting = !!crewConfig.skipWeeklyMeeting;
 
-      skipMonthlyChecklist = crewConfig.skipMonthlyChecklist;
+      skipMonthlyChecklist = !!crewConfig.skipMonthlyChecklist;
 
       foreman = crewConfig.foreman || '';
+
+      // Preserve any manual DNW overrides entered by the user during the current week
+
+      if (existingCrewData) {
+
+        for (var curDi = 0; curDi < initDayNames.length; curDi++) {
+
+          var curExUpper = String(existingCrewData.days[initDayNames[curDi]] || '').trim().toUpperCase();
+
+          if (curExUpper === 'DNW' || curExUpper === '\u274CW') {
+
+            dnwDays[curDi] = true;
+
+            skipDays[curDi] = true;
+
+          }
+
+        }
+
+        var curWkUpper = String(existingCrewData.weeklyMeeting || '').trim().toUpperCase();
+
+        if (curWkUpper === 'DNW' || curWkUpper === '\u274CW') {
+
+          dnwWeeklyMeeting = true;
+
+          skipWeeklyMeeting = true;
+
+        }
+
+        var curMoUpper = String(existingCrewData.monthlyChecklist || '').trim().toUpperCase();
+
+        if (curMoUpper === 'DNW' || curMoUpper === '\u274CW') {
+
+          dnwMonthlyChecklist = true;
+
+          skipMonthlyChecklist = true;
+
+        }
+
+      }
 
     } else if (existingCrewData) {
 
@@ -4104,13 +4197,11 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       // Convert existing day values to skipDays/dnwDays arrays
 
-      var dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
       skipDays = [];
 
-      for (var di = 0; di < dayNames.length; di++) {
+      for (var di = 0; di < initDayNames.length; di++) {
 
-        var existingVal = String(existingCrewData.days[dayNames[di]] || '').trim();
+        var existingVal = String(existingCrewData.days[initDayNames[di]] || '').trim();
 
         var existingUpper = existingVal.toUpperCase();
 
@@ -4144,7 +4235,13 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       skipWeeklyMeeting = (existingWkVal === 'N/A' || existingWkVal === '' || dnwWeeklyMeeting);
 
-      skipMonthlyChecklist = (existingCrewData.monthlyChecklist === 'N/A' || existingCrewData.monthlyChecklist === '');
+      var existingMoVal = String(existingCrewData.monthlyChecklist || '').trim();
+
+      var existingMoUpper = existingMoVal.toUpperCase();
+
+      dnwMonthlyChecklist = (existingMoUpper === 'DNW' || existingMoUpper === '\u274CW');
+
+      skipMonthlyChecklist = (existingMoVal === 'N/A' || existingMoVal === '' || dnwMonthlyChecklist);
 
       foreman = existingCrewData.foreman || '';
 
@@ -4164,11 +4261,11 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       };
 
-      skipDays = crewConfig.skipDays;
+      skipDays = (crewConfig.skipDays || [true, false, false, false, false, false, true]).slice();
 
-      skipWeeklyMeeting = crewConfig.skipWeeklyMeeting;
+      skipWeeklyMeeting = !!crewConfig.skipWeeklyMeeting;
 
-      skipMonthlyChecklist = crewConfig.skipMonthlyChecklist;
+      skipMonthlyChecklist = !!crewConfig.skipMonthlyChecklist;
 
       foreman = crewConfig.foreman || '';
 
@@ -4186,7 +4283,11 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       jhaHasOnTimeByDay: [false, false, false, false, false, false, false],
 
-      jhaDetails: [{}, {}, {}, {}, {}, {}, {}], // Details for each day (dateReceived, dateCreated, sharedFromJob)
+      jhaNoPdfByDay: [false, false, false, false, false, false, false],
+
+      jhaHasRealPdfByDay: [false, false, false, false, false, false, false],
+
+      jhaDetails: [{}, {}, {}, {}, {}, {}, {}], // Details for each day (dateReceived, dateCreated, sharedFromJob, isNoPdf, manualNote)
 
       weeklyMeeting: false,
 
@@ -4194,11 +4295,23 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       weeklyMeetingHasOnTime: false,
 
-      weeklyMeetingDetails: null, // {dateReceived, weekOf, sharedFromJob}
+      weeklyMeetingNoPdf: false,
+
+      weeklyMeetingHasRealPdf: false,
+
+      weeklyMeetingDetails: null, // {dateReceived, weekOf, sharedFromJob, isNoPdf, manualNote}
 
       monthlyChecklist: false,
 
-      monthlyChecklistDetails: null, // {dateReceived, reportDate, sharedFromJob}
+      monthlyChecklistLate: false,
+
+      monthlyChecklistHasOnTime: false,
+
+      monthlyChecklistNoPdf: false,
+
+      monthlyChecklistHasRealPdf: false,
+
+      monthlyChecklistDetails: null, // {dateReceived, reportDate, sharedFromJob, isNoPdf, manualNote}
 
       skipDays: skipDays,
 
@@ -4217,6 +4330,8 @@ function calculateComplianceFromLogs(weekStartDate, options) {
       dnwWeeklyMeeting: dnwWeeklyMeeting,
 
       skipMonthlyChecklist: skipMonthlyChecklist,
+
+      dnwMonthlyChecklist: dnwMonthlyChecklist,
 
       status: 'Complete',
 
@@ -4687,13 +4802,19 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
 
 
+      var jhaMeta = classifyManualLogEntry_(jhaRow[5], jhaRow[6], notes);
+
       var jhaIsLate = false;
 
-      // Compute lateness directly from dateReceived vs dateCreated (not from notes column,
+      if (jhaMeta.isManualLate) {
 
-      // which may be missing "LATE SUBMISSION" for older log entries logged before this fix).
+        jhaIsLate = true;
 
-      if (dateReceived && dateCreated) {
+      } else if (jhaMeta.isNoPdf) {
+
+        jhaIsLate = false;
+
+      } else if (dateReceived && dateCreated) {
 
         if (isReportLate(new Date(dateCreated), new Date(dateReceived))) {
 
@@ -4703,46 +4824,59 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       } else if (notes && notes.indexOf('LATE') !== -1) {
 
-        // Fallback: notes-based check for entries missing dateReceived
-
         jhaIsLate = true;
 
       }
 
-      crewCompliance[crewToCredit].jhaByDay[dayOfWeek] = true;
+      var targetJhaCrew = crewCompliance[crewToCredit];
+
+      var hadJhaBefore = targetJhaCrew.jhaByDay[dayOfWeek];
+
+      targetJhaCrew.jhaByDay[dayOfWeek] = true;
+
+      // Auto-upgrade: any real Gmail PDF submission upgrades prior Manual (No PDF) entries
+      if (jhaMeta.hasRealPdf) {
+        targetJhaCrew.jhaHasRealPdfByDay[dayOfWeek] = true;
+        targetJhaCrew.jhaNoPdfByDay[dayOfWeek] = false;
+      } else if (!jhaMeta.isNoPdf) {
+        targetJhaCrew.jhaNoPdfByDay[dayOfWeek] = false;
+      } else if (!targetJhaCrew.jhaHasRealPdfByDay[dayOfWeek] && !hadJhaBefore) {
+        targetJhaCrew.jhaNoPdfByDay[dayOfWeek] = true;
+      }
+
+      var jhaDetailObj = {
+        dateReceived: dateReceived,
+        dateCreated: dateCreated,
+        isNoPdf: targetJhaCrew.jhaNoPdfByDay[dayOfWeek],
+        manualNote: jhaMeta.cleanNote || ''
+      };
 
       if (!jhaIsLate) {
 
         // On-time always wins over late
 
-        crewCompliance[crewToCredit].jhaHasOnTimeByDay[dayOfWeek] = true;
+        targetJhaCrew.jhaHasOnTimeByDay[dayOfWeek] = true;
 
-        crewCompliance[crewToCredit].jhaLateByDay[dayOfWeek] = false;
+        targetJhaCrew.jhaLateByDay[dayOfWeek] = false;
 
-        crewCompliance[crewToCredit].jhaDetails[dayOfWeek] = {
-
-          dateReceived: dateReceived,
-
-          dateCreated: dateCreated
-
-        };
-
-      } else if (!crewCompliance[crewToCredit].jhaHasOnTimeByDay[dayOfWeek]) {
-
-        crewCompliance[crewToCredit].jhaLateByDay[dayOfWeek] = true;
-
-        if (!crewCompliance[crewToCredit].jhaDetails[dayOfWeek] || !crewCompliance[crewToCredit].jhaDetails[dayOfWeek].dateReceived) {
-
-          crewCompliance[crewToCredit].jhaDetails[dayOfWeek] = {
-
-            dateReceived: dateReceived,
-
-            dateCreated: dateCreated
-
-          };
-
+        if (jhaMeta.hasRealPdf || !targetJhaCrew.jhaDetails[dayOfWeek] || !targetJhaCrew.jhaDetails[dayOfWeek].dateReceived || targetJhaCrew.jhaDetails[dayOfWeek].isNoPdf) {
+          targetJhaCrew.jhaDetails[dayOfWeek] = jhaDetailObj;
+        } else if (jhaMeta.cleanNote && !targetJhaCrew.jhaDetails[dayOfWeek].manualNote) {
+          targetJhaCrew.jhaDetails[dayOfWeek].manualNote = jhaMeta.cleanNote;
         }
 
+      } else if (!targetJhaCrew.jhaHasOnTimeByDay[dayOfWeek]) {
+
+        targetJhaCrew.jhaLateByDay[dayOfWeek] = true;
+
+        if (jhaMeta.hasRealPdf || !targetJhaCrew.jhaDetails[dayOfWeek] || !targetJhaCrew.jhaDetails[dayOfWeek].dateReceived) {
+          targetJhaCrew.jhaDetails[dayOfWeek] = jhaDetailObj;
+        }
+
+      } else if (jhaMeta.hasRealPdf && targetJhaCrew.jhaDetails[dayOfWeek] && targetJhaCrew.jhaDetails[dayOfWeek].isNoPdf) {
+        // Real PDF arrived later after Manual (No PDF) confirmed on-time -> upgrade details to real PDF while keeping on-time!
+        jhaDetailObj.isNoPdf = false;
+        targetJhaCrew.jhaDetails[dayOfWeek] = jhaDetailObj;
       }
 
       jhaCreditsApplied++;
@@ -4760,7 +4894,7 @@ function calculateComplianceFromLogs(weekStartDate, options) {
   // === MULTI-JOB JHA PROPAGATION (SAME FOREMAN, SPECIFIC DAY) ===
   // When a crew works multiple active jobs in the same week and turns in a JHA for day d,
   // credit all of that foreman's active jobs that are expected to turn in a JHA on day d
-  // (never overwriting N/A, DNW, or Holiday days; on-time wins over late).
+  // (never overwriting N/A, DNW, or Holiday days; on-time wins over late; real PDF upgrades No-PDF).
   var jhaSiblingCreditsApplied = 0;
   for (var jFmKey in crewsByForeman) {
     var jSiblings = crewsByForeman[jFmKey];
@@ -4769,6 +4903,8 @@ function calculateComplianceFromLogs(weekStartDate, options) {
     for (var jDay = 0; jDay < 7; jDay++) {
       var bestJhaSource = null;
       var bestJhaLate = true;
+      var bestJhaNoPdf = true;
+      var bestJhaHasRealPdf = false;
       var bestJhaDetails = null;
 
       for (var jsi = 0; jsi < jSiblings.length; jsi++) {
@@ -4776,9 +4912,17 @@ function calculateComplianceFromLogs(weekStartDate, options) {
         var jsCrew = crewCompliance[jsJob];
         if (!jsCrew || !jsCrew.jhaByDay[jDay]) continue;
         var jsLate = !!jsCrew.jhaLateByDay[jDay];
-        if (!bestJhaSource || (bestJhaLate && !jsLate)) {
+        var jsNoPdf = !!jsCrew.jhaNoPdfByDay[jDay];
+        var jsHasReal = !!jsCrew.jhaHasRealPdfByDay[jDay];
+        var jsBetter = !bestJhaSource ||
+          (jsHasReal && !bestJhaHasRealPdf) ||
+          (jsHasReal === bestJhaHasRealPdf && bestJhaLate && !jsLate) ||
+          (jsHasReal === bestJhaHasRealPdf && jsLate === bestJhaLate && bestJhaNoPdf && !jsNoPdf);
+        if (jsBetter) {
           bestJhaSource = jsJob;
           bestJhaLate = jsLate;
+          bestJhaNoPdf = jsNoPdf;
+          bestJhaHasRealPdf = jsHasReal;
           bestJhaDetails = jsCrew.jhaDetails[jDay];
         }
       }
@@ -4794,15 +4938,22 @@ function calculateComplianceFromLogs(weekStartDate, options) {
         if (jtCrew.skipDays[jDay] || (jtCrew.dnwDays && jtCrew.dnwDays[jDay]) || (jtCrew.holidayDays && jtCrew.holidayDays[jDay])) {
           continue;
         }
-        // Apply if target has no JHA on day jDay, OR upgrade late -> on-time if sibling was on-time
-        if (!jtCrew.jhaByDay[jDay] || (jtCrew.jhaLateByDay[jDay] && !bestJhaLate)) {
+        // Apply if target has no JHA on day jDay, OR upgrade late -> on-time, OR real PDF upgrades No-PDF
+        var shouldUpgradeNoPdf = jtCrew.jhaByDay[jDay] && jtCrew.jhaNoPdfByDay[jDay] && bestJhaHasRealPdf;
+        var shouldUpgradeLate = jtCrew.jhaByDay[jDay] && jtCrew.jhaLateByDay[jDay] && !bestJhaLate;
+        if (!jtCrew.jhaByDay[jDay] || shouldUpgradeLate || shouldUpgradeNoPdf) {
+          var finalIsLate = shouldUpgradeNoPdf ? (jtCrew.jhaHasOnTimeByDay[jDay] ? false : bestJhaLate) : bestJhaLate;
           jtCrew.jhaByDay[jDay] = true;
-          jtCrew.jhaLateByDay[jDay] = bestJhaLate;
-          if (!bestJhaLate) jtCrew.jhaHasOnTimeByDay[jDay] = true;
+          jtCrew.jhaLateByDay[jDay] = finalIsLate;
+          if (!finalIsLate) jtCrew.jhaHasOnTimeByDay[jDay] = true;
+          jtCrew.jhaNoPdfByDay[jDay] = bestJhaNoPdf;
+          if (bestJhaHasRealPdf) jtCrew.jhaHasRealPdfByDay[jDay] = true;
           jtCrew.jhaDetails[jDay] = {
             dateReceived: bestJhaDetails ? bestJhaDetails.dateReceived : null,
             dateCreated: bestJhaDetails ? bestJhaDetails.dateCreated : null,
-            sharedFromJob: bestJhaSource
+            sharedFromJob: bestJhaSource,
+            isNoPdf: bestJhaNoPdf,
+            manualNote: bestJhaDetails ? (bestJhaDetails.manualNote || '') : ''
           };
           jhaSiblingCreditsApplied++;
         }
@@ -4993,11 +5144,19 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
         if (crewToCredit) {
 
+          var wmMeta = classifyManualLogEntry_(weeklyRow[5], '', notes);
+
           var wmIsLate = false;
 
-          // Compute lateness directly from dateReceived vs meetingWeekDate (not from notes column).
+          if (wmMeta.isManualLate) {
 
-          if (weeklyDateReceived && meetingWeekDate) {
+            wmIsLate = true;
+
+          } else if (wmMeta.isNoPdf) {
+
+            wmIsLate = false;
+
+          } else if (weeklyDateReceived && meetingWeekDate) {
 
             if (isReportLate(meetingWeekDate, new Date(weeklyDateReceived))) {
 
@@ -5011,38 +5170,49 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
           }
 
-          crewCompliance[crewToCredit].weeklyMeeting = true;
+          var targetWmCrew = crewCompliance[crewToCredit];
+
+          var hadWmBefore = targetWmCrew.weeklyMeeting;
+
+          targetWmCrew.weeklyMeeting = true;
+
+          if (wmMeta.hasRealPdf) {
+            targetWmCrew.weeklyMeetingHasRealPdf = true;
+            targetWmCrew.weeklyMeetingNoPdf = false;
+          } else if (!wmMeta.isNoPdf) {
+            targetWmCrew.weeklyMeetingNoPdf = false;
+          } else if (!targetWmCrew.weeklyMeetingHasRealPdf && !hadWmBefore) {
+            targetWmCrew.weeklyMeetingNoPdf = true;
+          }
+
+          var wmDetailObj = {
+            dateReceived: weeklyDateReceived,
+            weekOf: weekOf,
+            isNoPdf: targetWmCrew.weeklyMeetingNoPdf,
+            manualNote: wmMeta.cleanNote || ''
+          };
 
           if (!wmIsLate) {
 
-            crewCompliance[crewToCredit].weeklyMeetingHasOnTime = true;
+            targetWmCrew.weeklyMeetingHasOnTime = true;
 
-            crewCompliance[crewToCredit].weeklyMeetingLate = false;
+            targetWmCrew.weeklyMeetingLate = false;
 
-            crewCompliance[crewToCredit].weeklyMeetingDetails = {
-
-              dateReceived: weeklyDateReceived,
-
-              weekOf: weekOf
-
-            };
-
-          } else if (!crewCompliance[crewToCredit].weeklyMeetingHasOnTime) {
-
-            crewCompliance[crewToCredit].weeklyMeetingLate = true;
-
-            if (!crewCompliance[crewToCredit].weeklyMeetingDetails || !crewCompliance[crewToCredit].weeklyMeetingDetails.dateReceived) {
-
-              crewCompliance[crewToCredit].weeklyMeetingDetails = {
-
-                dateReceived: weeklyDateReceived,
-
-                weekOf: weekOf
-
-              };
-
+            if (wmMeta.hasRealPdf || !targetWmCrew.weeklyMeetingDetails || !targetWmCrew.weeklyMeetingDetails.dateReceived || targetWmCrew.weeklyMeetingDetails.isNoPdf) {
+              targetWmCrew.weeklyMeetingDetails = wmDetailObj;
             }
 
+          } else if (!targetWmCrew.weeklyMeetingHasOnTime) {
+
+            targetWmCrew.weeklyMeetingLate = true;
+
+            if (wmMeta.hasRealPdf || !targetWmCrew.weeklyMeetingDetails || !targetWmCrew.weeklyMeetingDetails.dateReceived) {
+              targetWmCrew.weeklyMeetingDetails = wmDetailObj;
+            }
+
+          } else if (wmMeta.hasRealPdf && targetWmCrew.weeklyMeetingDetails && targetWmCrew.weeklyMeetingDetails.isNoPdf) {
+            wmDetailObj.isNoPdf = false;
+            targetWmCrew.weeklyMeetingDetails = wmDetailObj;
           }
 
           Logger.log("calculateComplianceFromLogs: Credited Weekly Meeting to " + crewToCredit + " (original=" + originalJobNumber + ", creditedTo=" + creditedTo + ")");
@@ -5226,7 +5396,7 @@ function calculateComplianceFromLogs(weekStartDate, options) {
   // === MULTI-JOB WEEKLY SAFETY MEETING PROPAGATION (SAME FOREMAN, SAME WEEK) ===
   // When a crew works multiple active jobs in the same week and turns in a Weekly Safety Meeting,
   // credit all of that foreman's active jobs that are expected to turn one in
-  // (never overwriting Skip Weekly Meeting / N/A / DNW; on-time wins over late).
+  // (never overwriting Skip Weekly Meeting / N/A / DNW; on-time wins over late; real PDF upgrades No-PDF).
   var weeklySiblingCreditsApplied = 0;
   for (var wFmKey in crewsByForeman) {
     var wSiblings = crewsByForeman[wFmKey];
@@ -5234,6 +5404,8 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
     var bestWeeklySource = null;
     var bestWeeklyLate = true;
+    var bestWeeklyNoPdf = true;
+    var bestWeeklyHasRealPdf = false;
     var bestWeeklyDetails = null;
 
     for (var wsi = 0; wsi < wSiblings.length; wsi++) {
@@ -5241,9 +5413,17 @@ function calculateComplianceFromLogs(weekStartDate, options) {
       var wsCrew = crewCompliance[wsJob];
       if (!wsCrew || !wsCrew.weeklyMeeting) continue;
       var wsLate = !!wsCrew.weeklyMeetingLate;
-      if (!bestWeeklySource || (bestWeeklyLate && !wsLate)) {
+      var wsNoPdf = !!wsCrew.weeklyMeetingNoPdf;
+      var wsHasReal = !!wsCrew.weeklyMeetingHasRealPdf;
+      var wsBetter = !bestWeeklySource ||
+        (wsHasReal && !bestWeeklyHasRealPdf) ||
+        (wsHasReal === bestWeeklyHasRealPdf && bestWeeklyLate && !wsLate) ||
+        (wsHasReal === bestWeeklyHasRealPdf && wsLate === bestWeeklyLate && bestWeeklyNoPdf && !wsNoPdf);
+      if (wsBetter) {
         bestWeeklySource = wsJob;
         bestWeeklyLate = wsLate;
+        bestWeeklyNoPdf = wsNoPdf;
+        bestWeeklyHasRealPdf = wsHasReal;
         bestWeeklyDetails = wsCrew.weeklyMeetingDetails;
       }
     }
@@ -5257,14 +5437,21 @@ function calculateComplianceFromLogs(weekStartDate, options) {
       if (!wtCrew) continue;
       if (wtCrew.skipWeeklyMeeting || wtCrew.dnwWeeklyMeeting) continue;
 
-      if (!wtCrew.weeklyMeeting || (wtCrew.weeklyMeetingLate && !bestWeeklyLate)) {
+      var shouldUpgradeWNoPdf = wtCrew.weeklyMeeting && wtCrew.weeklyMeetingNoPdf && bestWeeklyHasRealPdf;
+      var shouldUpgradeWLate = wtCrew.weeklyMeeting && wtCrew.weeklyMeetingLate && !bestWeeklyLate;
+      if (!wtCrew.weeklyMeeting || shouldUpgradeWLate || shouldUpgradeWNoPdf) {
+        var finalWLate = shouldUpgradeWNoPdf ? (wtCrew.weeklyMeetingHasOnTime ? false : bestWeeklyLate) : bestWeeklyLate;
         wtCrew.weeklyMeeting = true;
-        wtCrew.weeklyMeetingLate = bestWeeklyLate;
-        if (!bestWeeklyLate) wtCrew.weeklyMeetingHasOnTime = true;
+        wtCrew.weeklyMeetingLate = finalWLate;
+        if (!finalWLate) wtCrew.weeklyMeetingHasOnTime = true;
+        wtCrew.weeklyMeetingNoPdf = bestWeeklyNoPdf;
+        if (bestWeeklyHasRealPdf) wtCrew.weeklyMeetingHasRealPdf = true;
         wtCrew.weeklyMeetingDetails = {
           dateReceived: bestWeeklyDetails ? bestWeeklyDetails.dateReceived : null,
           weekOf: bestWeeklyDetails ? bestWeeklyDetails.weekOf : null,
-          sharedFromJob: bestWeeklySource
+          sharedFromJob: bestWeeklySource,
+          isNoPdf: bestWeeklyNoPdf,
+          manualNote: bestWeeklyDetails ? (bestWeeklyDetails.manualNote || '') : ''
         };
         weeklySiblingCreditsApplied++;
       }
@@ -5296,20 +5483,52 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
   var lastDayOfMonthStart = new Date(mondayOfWeek.getFullYear(), mondayOfWeek.getMonth() + 1, 0, 0, 0, 0);
 
-  var monthlyByForeman = {}; // foremanKey -> { dateReceived, reportDate, sourceJob }
+  var monthlyByForeman = {}; // foremanKey -> { dateReceived, reportDate, sourceJob, isNoPdf, isLate, hasRealPdf, hasOnTime, manualNote }
   var monthlyJobForemanCache = {}; // memoize lookupForemanByJobNumber within this week's pass
 
-  var recordMonthlyForForeman_ = function(fmKey, recDate, repDate, srcJob) {
+  var recordMonthlyForForeman_ = function(fmKey, recDate, repDate, srcJob, mMeta) {
     if (!fmKey) return;
+    mMeta = mMeta || { hasRealPdf: true, isNoPdf: false, isManualLate: false, cleanNote: '' };
     var recTime = recDate ? new Date(recDate).getTime() : 0;
     var existing = monthlyByForeman[fmKey];
-    var existingTime = (existing && existing.dateReceived) ? new Date(existing.dateReceived).getTime() : -1;
-    if (!existing || recTime > existingTime) {
+    if (!existing) {
       monthlyByForeman[fmKey] = {
         dateReceived: recDate,
         reportDate: repDate,
-        sourceJob: srcJob
+        sourceJob: srcJob,
+        isNoPdf: !!mMeta.isNoPdf,
+        isLate: !!mMeta.isManualLate,
+        hasRealPdf: !!mMeta.hasRealPdf,
+        hasOnTime: !mMeta.isManualLate,
+        manualNote: mMeta.cleanNote || ''
       };
+      return;
+    }
+    // Auto-upgrade No-PDF -> real PDF whenever a real submission arrives for this foreman in this month
+    if (mMeta.hasRealPdf && !existing.hasRealPdf) {
+      existing.hasRealPdf = true;
+      existing.isNoPdf = false;
+      existing.dateReceived = recDate;
+      existing.reportDate = repDate;
+      existing.sourceJob = srcJob;
+    } else if (!mMeta.isNoPdf && existing.isNoPdf) {
+      existing.isNoPdf = false;
+      existing.dateReceived = recDate;
+      existing.reportDate = repDate;
+      existing.sourceJob = srcJob;
+    }
+    if (!mMeta.isManualLate) {
+      existing.hasOnTime = true;
+      existing.isLate = false;
+    }
+    var existingTime = existing.dateReceived ? new Date(existing.dateReceived).getTime() : -1;
+    if (mMeta.hasRealPdf === existing.hasRealPdf && recTime > existingTime) {
+      existing.dateReceived = recDate;
+      existing.reportDate = repDate;
+      existing.sourceJob = srcJob;
+    }
+    if (mMeta.cleanNote && !existing.manualNote) {
+      existing.manualNote = mMeta.cleanNote;
     }
   };
 
@@ -5329,9 +5548,13 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       var monthlyOriginalJob = String(monthlyRow[2] || '').trim(); // Column C - Original Job
 
+      var monthlyEmailId = String(monthlyRow[6] || '').trim(); // Column G - Email ID
+
       var status = String(monthlyRow[7] || '').trim(); // Column H - Status
 
       var creditedTo = String(monthlyRow[8] || '').trim(); // Column I - Credited To
+
+      var monthlyNotes = String(monthlyRow[10] || '').trim(); // Column K - Notes
 
 
 
@@ -5358,6 +5581,8 @@ function calculateComplianceFromLogs(weekStartDate, options) {
       if ((status === 'Credited' || status === 'Unknown Job' || status === 'Skipped') && effectiveMonthlyJob) {
 
         var monthlyForeman = String(monthlyRow[3] || '').trim();
+
+        var monthlyMeta = classifyManualLogEntry_(monthlyEmailId, '', monthlyNotes);
 
         var targetCrew = effectiveMonthlyJob;
 
@@ -5408,26 +5633,26 @@ function calculateComplianceFromLogs(weekStartDate, options) {
         // share Monthly Inspection credit seamlessly.
         var logFmKey = normalizeForemanKey_(monthlyForeman);
         if (logFmKey) {
-          recordMonthlyForForeman_(logFmKey, monthlyDateReceived, reportDate, targetCrew);
+          recordMonthlyForForeman_(logFmKey, monthlyDateReceived, reportDate, targetCrew, monthlyMeta);
         }
         if (crewCompliance[targetCrew] && crewCompliance[targetCrew].foremanKey) {
           // If submitted during this week or log had no valid foreman name, also key by this week's crew foreman
           if (!logFmKey || (checklistDate >= weekBounds.weekStart && checklistDate <= weekBounds.weekEnd)) {
-            recordMonthlyForForeman_(crewCompliance[targetCrew].foremanKey, monthlyDateReceived, reportDate, targetCrew);
+            recordMonthlyForForeman_(crewCompliance[targetCrew].foremanKey, monthlyDateReceived, reportDate, targetCrew, monthlyMeta);
           }
         } else {
           // Job isn't in this week's crewCompliance (e.g. completed earlier in month or started later in month)
           var cfgMatch = allConfig[targetCrew] || allConfig[targetCrew.split('.')[0]];
           var cfgFmKey = cfgMatch ? normalizeForemanKey_(cfgMatch.foreman) : '';
           if (cfgFmKey && (!logFmKey || cfgMatch.status === 'completed')) {
-            recordMonthlyForForeman_(cfgFmKey, monthlyDateReceived, reportDate, targetCrew);
+            recordMonthlyForForeman_(cfgFmKey, monthlyDateReceived, reportDate, targetCrew, monthlyMeta);
           } else if (!logFmKey && !cfgFmKey && targetCrew) {
             if (monthlyJobForemanCache[targetCrew] === undefined) {
               var mLookup = lookupForemanByJobNumber(targetCrew);
               monthlyJobForemanCache[targetCrew] = (mLookup && mLookup.name) ? normalizeForemanKey_(mLookup.name) : '';
             }
             if (monthlyJobForemanCache[targetCrew]) {
-              recordMonthlyForForeman_(monthlyJobForemanCache[targetCrew], monthlyDateReceived, reportDate, targetCrew);
+              recordMonthlyForForeman_(monthlyJobForemanCache[targetCrew], monthlyDateReceived, reportDate, targetCrew, monthlyMeta);
             }
           }
         }
@@ -5442,29 +5667,49 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
           }
 
+          var targetMoCrew = crewCompliance[targetCrew];
 
+          var hadMoBefore = targetMoCrew.monthlyChecklist;
 
-          // Keep track of the newest checklist received in the month
+          targetMoCrew.monthlyChecklist = true;
 
-          var existingDetails = crewCompliance[targetCrew].monthlyChecklistDetails;
+          // Auto-upgrade No-PDF -> real PDF whenever a real email arrives
+          if (monthlyMeta.hasRealPdf) {
+            targetMoCrew.monthlyChecklistHasRealPdf = true;
+            targetMoCrew.monthlyChecklistNoPdf = false;
+          } else if (!monthlyMeta.isNoPdf) {
+            targetMoCrew.monthlyChecklistNoPdf = false;
+          } else if (!targetMoCrew.monthlyChecklistHasRealPdf && !hadMoBefore) {
+            targetMoCrew.monthlyChecklistNoPdf = true;
+          }
+
+          if (!monthlyMeta.isManualLate) {
+            targetMoCrew.monthlyChecklistHasOnTime = true;
+            targetMoCrew.monthlyChecklistLate = false;
+          } else if (!targetMoCrew.monthlyChecklistHasOnTime) {
+            targetMoCrew.monthlyChecklistLate = true;
+          }
+
+          // Keep track of the best/newest checklist received in the month (real PDF supersedes No-PDF)
+          var existingDetails = targetMoCrew.monthlyChecklistDetails;
 
           var receivedTime = monthlyDateReceived ? new Date(monthlyDateReceived).getTime() : 0;
 
+          var shouldReplaceDetails = !existingDetails || !existingDetails.dateReceived ||
+            (monthlyMeta.hasRealPdf && existingDetails.isNoPdf) ||
+            (receivedTime > new Date(existingDetails.dateReceived).getTime() && (!existingDetails.dateReceived || !monthlyMeta.isNoPdf || existingDetails.isNoPdf));
 
+          if (shouldReplaceDetails) {
 
-          if (!existingDetails || !existingDetails.dateReceived ||
-
-              receivedTime > new Date(existingDetails.dateReceived).getTime()) {
-
-            // This is the newest checklist - store it
-
-            crewCompliance[targetCrew].monthlyChecklist = true;
-
-            crewCompliance[targetCrew].monthlyChecklistDetails = {
+            targetMoCrew.monthlyChecklistDetails = {
 
               dateReceived: monthlyDateReceived,
 
-              reportDate: reportDate
+              reportDate: reportDate,
+
+              isNoPdf: targetMoCrew.monthlyChecklistNoPdf,
+
+              manualNote: monthlyMeta.cleanNote || ''
 
             };
 
@@ -5486,20 +5731,31 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
   // === MULTI-JOB MONTHLY INSPECTION PROPAGATION (SAME FOREMAN, SAME CALENDAR MONTH) ===
   // Credit all non-skipped jobs led by the same foreman in this calendar month (including
-  // concurrent jobs and jobs worked earlier/later in the month, while leaving Skip Monthly Checklist = N/A).
+  // concurrent jobs and jobs worked earlier/later in the month, while leaving Skip/DNW = N/A or DNW).
   var monthlySiblingCreditsApplied = 0;
   for (var mCrewJob in crewCompliance) {
     var mCrew = crewCompliance[mCrewJob];
-    if (!mCrew || mCrew.monthlyChecklist || mCrew.skipMonthlyChecklist) continue;
+    if (!mCrew || mCrew.skipMonthlyChecklist || mCrew.dnwMonthlyChecklist) continue;
     if (!mCrew.foremanKey) continue;
 
     var sharedMonthly = monthlyByForeman[mCrew.foremanKey];
-    if (sharedMonthly && sharedMonthly.sourceJob && sharedMonthly.sourceJob !== mCrewJob) {
+    if (!sharedMonthly || !sharedMonthly.sourceJob || sharedMonthly.sourceJob === mCrewJob) continue;
+
+    var shouldUpgradeMoNoPdf = mCrew.monthlyChecklist && mCrew.monthlyChecklistNoPdf && sharedMonthly.hasRealPdf;
+    var shouldUpgradeMoLate = mCrew.monthlyChecklist && mCrew.monthlyChecklistLate && !sharedMonthly.isLate;
+    if (!mCrew.monthlyChecklist || shouldUpgradeMoNoPdf || shouldUpgradeMoLate) {
+      var finalMoLate = shouldUpgradeMoNoPdf ? (mCrew.monthlyChecklistHasOnTime ? false : sharedMonthly.isLate) : sharedMonthly.isLate;
       mCrew.monthlyChecklist = true;
+      mCrew.monthlyChecklistNoPdf = !!sharedMonthly.isNoPdf;
+      mCrew.monthlyChecklistLate = !!finalMoLate;
+      if (!finalMoLate) mCrew.monthlyChecklistHasOnTime = true;
+      if (sharedMonthly.hasRealPdf) mCrew.monthlyChecklistHasRealPdf = true;
       mCrew.monthlyChecklistDetails = {
         dateReceived: sharedMonthly.dateReceived,
         reportDate: sharedMonthly.reportDate,
-        sharedFromJob: sharedMonthly.sourceJob
+        sharedFromJob: sharedMonthly.sourceJob,
+        isNoPdf: !!sharedMonthly.isNoPdf,
+        manualNote: sharedMonthly.manualNote || ''
       };
       monthlySiblingCreditsApplied++;
     }
@@ -5585,7 +5841,11 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
       if (crew.jhaByDay[d]) {
 
-        if (crew.jhaLateByDay[d]) {
+        if (crew.jhaNoPdfByDay[d]) {
+
+          crew.days[dayNames[d]] = '\u2705*';
+
+        } else if (crew.jhaLateByDay[d]) {
 
           crew.days[dayNames[d]] = '\u2705L';
 
@@ -5649,9 +5909,21 @@ function calculateComplianceFromLogs(weekStartDate, options) {
 
     } else if (crew.weeklyMeeting) {
 
-      crew.weeklyMeetingStatus = crew.weeklyMeetingLate ? '\u2705L' : '\u2705';
+      if (crew.weeklyMeetingNoPdf) {
 
-      if (crew.weeklyMeetingLate) lateCount++;
+        crew.weeklyMeetingStatus = '\u2705*';
+
+      } else if (crew.weeklyMeetingLate) {
+
+        crew.weeklyMeetingStatus = '\u2705L';
+
+        lateCount++;
+
+      } else {
+
+        crew.weeklyMeetingStatus = '\u2705';
+
+      }
 
     } else {
 
@@ -5679,6 +5951,7 @@ function calculateComplianceFromLogs(weekStartDate, options) {
     var isCompletedBeforeMonthEnd = Boolean(
       !crew.monthlyChecklist &&
       !crew.skipMonthlyChecklist &&
+      !crew.dnwMonthlyChecklist &&
       jobCfgForMonthly &&
       jobCfgForMonthly.status === 'completed' &&
       jobCfgForMonthly.actualEndDateOnly &&
@@ -5686,7 +5959,20 @@ function calculateComplianceFromLogs(weekStartDate, options) {
     );
 
     var monthlyStatus;
-    if (isCompletedBeforeMonthEnd) {
+    if (crew.dnwMonthlyChecklist) {
+      monthlyStatus = { status: 'DNW', cssClass: 'na', shouldCreateTask: false, affectsStatus: false };
+    } else if (crew.skipMonthlyChecklist) {
+      monthlyStatus = { status: 'N/A', cssClass: 'na', shouldCreateTask: false, affectsStatus: false };
+    } else if (crew.monthlyChecklist) {
+      if (crew.monthlyChecklistNoPdf) {
+        monthlyStatus = { status: '\u2705*', cssClass: 'ok', shouldCreateTask: false, affectsStatus: false };
+      } else if (crew.monthlyChecklistLate) {
+        monthlyStatus = { status: '\u2705L', cssClass: 'ok', shouldCreateTask: false, affectsStatus: false };
+        lateCount++;
+      } else {
+        monthlyStatus = { status: '\u2705', cssClass: 'ok', shouldCreateTask: false, affectsStatus: false };
+      }
+    } else if (isCompletedBeforeMonthEnd) {
       monthlyStatus = { status: 'N/A', cssClass: 'na', shouldCreateTask: false, affectsStatus: false };
       crew.monthlyChecklistDetails = {
         completedBeforeMonthEnd: true,
@@ -6385,7 +6671,7 @@ function updateComplianceSheetFromLogs(complianceData, options) {
 
   if (affectedRows.length > 0 && !(options && options.isWebApi)) {
 
-    var dayValues = ['\u2705', '\u2705L', '\u274C', '\u274CW', 'N/A', '\u23F3', ''];
+    var dayValues = ['\u2705', '\u2705L', '\u2705*', '\u274C', '\u274CW', 'DNW', 'N/A', '\u23F3', ''];
 
     var dayRule = SpreadsheetApp.newDataValidation()
 
@@ -6755,21 +7041,31 @@ function lookupJHADetails(jhaLog, jobNumber, dayDate, tz, siblingJobs) {
 
     if (createdStr === dayStr) {
 
+      var jhaLookupMeta = classifyManualLogEntry_(row[5], row[6], row[9]);
+
       var entry = {
 
         dateReceived: row[0], // Column A
 
-        dateCreated: dateCreated
+        dateCreated: dateCreated,
+
+        isNoPdf: jhaLookupMeta.isNoPdf,
+
+        manualNote: jhaLookupMeta.cleanNote || ''
 
       };
 
       if (isDirect) {
 
-        directMatch = entry;
+        if (!directMatch || (jhaLookupMeta.hasRealPdf && directMatch.isNoPdf)) {
 
-        break;
+          directMatch = entry;
 
-      } else if (!siblingMatch) {
+        }
+
+        if (jhaLookupMeta.hasRealPdf) break;
+
+      } else if (!siblingMatch || (jhaLookupMeta.hasRealPdf && siblingMatch.isNoPdf)) {
 
         entry.sharedFromJob = creditedTo;
 
@@ -6853,21 +7149,31 @@ function lookupWeeklyMeetingDetails(weeklyLog, jobNumber, weekStart, tz, sibling
 
     if (weekOfDate >= weekBounds.weekStart && weekOfDate <= weekBounds.weekEnd) {
 
+      var wmLookupMeta = classifyManualLogEntry_(row[5], '', row[8]);
+
       var entry = {
 
         dateReceived: row[0], // Column A
 
-        weekOf: weekOf
+        weekOf: weekOf,
+
+        isNoPdf: wmLookupMeta.isNoPdf,
+
+        manualNote: wmLookupMeta.cleanNote || ''
 
       };
 
       if (isDirect) {
 
-        directMatch = entry;
+        if (!directMatch || (wmLookupMeta.hasRealPdf && directMatch.isNoPdf)) {
 
-        break;
+          directMatch = entry;
 
-      } else if (!siblingMatch) {
+        }
+
+        if (wmLookupMeta.hasRealPdf) break;
+
+      } else if (!siblingMatch || (wmLookupMeta.hasRealPdf && siblingMatch.isNoPdf)) {
 
         entry.sharedFromJob = creditedTo;
 
@@ -6949,7 +7255,9 @@ function lookupMonthlyChecklistDetails(monthlyLog, jobNumber, weekStart, tz, for
 
     if (creditedTo === jobNumber) {
 
-      if (!newestDirectDate || checkDate > newestDirectDate) {
+      var moDirectMeta = classifyManualLogEntry_(row[6], '', row[10]);
+
+      if (!newestDirectDate || (moDirectMeta.hasRealPdf && newestDirect && newestDirect.isNoPdf) || (checkDate > newestDirectDate && (!newestDirect || newestDirect.isNoPdf || !moDirectMeta.isNoPdf))) {
 
         newestDirectDate = checkDate;
 
@@ -6957,7 +7265,11 @@ function lookupMonthlyChecklistDetails(monthlyLog, jobNumber, weekStart, tz, for
 
           dateReceived: row[0], // Column A
 
-          reportDate: reportDate
+          reportDate: reportDate,
+
+          isNoPdf: moDirectMeta.isNoPdf,
+
+          manualNote: moDirectMeta.cleanNote || ''
 
         };
 
@@ -6971,7 +7283,9 @@ function lookupMonthlyChecklistDetails(monthlyLog, jobNumber, weekStart, tz, for
 
       if (logFmKey === foremanKey || (!logFmKey && cfgFmKey === foremanKey)) {
 
-        if (!newestSiblingDate || checkDate > newestSiblingDate) {
+        var moSibMeta = classifyManualLogEntry_(row[6], '', row[10]);
+
+        if (!newestSiblingDate || (moSibMeta.hasRealPdf && newestSibling && newestSibling.isNoPdf) || (checkDate > newestSiblingDate && (!newestSibling || newestSibling.isNoPdf || !moSibMeta.isNoPdf))) {
 
           newestSiblingDate = checkDate;
 
@@ -6981,7 +7295,11 @@ function lookupMonthlyChecklistDetails(monthlyLog, jobNumber, weekStart, tz, for
 
             reportDate: reportDate,
 
-            sharedFromJob: creditedTo
+            sharedFromJob: creditedTo,
+
+            isNoPdf: moSibMeta.isNoPdf,
+
+            manualNote: moSibMeta.cleanNote || ''
 
           };
 

@@ -1133,8 +1133,9 @@ class ForemanReportCardEngine {
       jhaLogTable.rows.forEach(r => {
         const st = String(r['Status'] || '').trim().toLowerCase();
         if (st === 'duplicate' || st === 'error') return;
+        if (String(r['Email ID'] || '').trim().toUpperCase().startsWith('MANUAL_')) return;
         const src = String(r['Source'] || '').trim().toLowerCase();
-        if (src === 'subject') return;
+        if (src === 'subject' || src.startsWith('manual')) return;
         const dt = this.parseDate(r['Date Created'] || r['Date Received'] || r['Date Recieved']);
         if (!dt) return;
         const sun = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - dt.getDay(), 12, 0, 0);
@@ -1159,6 +1160,7 @@ class ForemanReportCardEngine {
       weeklyLogTable.rows.forEach(r => {
         const st = String(r['Status'] || '').trim().toLowerCase();
         if (st === 'duplicate' || st === 'error') return;
+        if (String(r['Email ID'] || '').trim().toUpperCase().startsWith('MANUAL_')) return;
         const dt = this.parseDate(r['Week Of'] || r['Date Received'] || r['Date Recieved']);
         if (!dt) return;
         const sun = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - dt.getDay(), 12, 0, 0);
@@ -1387,9 +1389,10 @@ class ForemanReportCardEngine {
         const monthLastDayStart = new Date(yNum, mNum, 0, 0, 0, 0);
         const allCellsNa = ms.monthlyCells.length > 0 && ms.monthlyCells.every(c => {
           const t = String(c || '').trim().toUpperCase();
-          return !t || t === 'N/A' || t === '—' || t === '-';
+          return !t || t === 'N/A' || t === '—' || t === '-' || t === 'DNW' || t === '❌W';
         });
         const anyCellCheckmark = ms.monthlyCells.some(c => String(c || '').includes('✅'));
+        const anyCellLate = ms.monthlyCells.some(c => String(c || '').includes('✅L'));
         const directLogEntries = monthlyLogByJobMonth.get(`${baseJob}|${mKey}`) || [];
         const isSkippedByConfig = (allCellsNa || Boolean(jt && jt.skipMonthlyChecklist)) && directLogEntries.length === 0 && !anyCellCheckmark;
 
@@ -1449,7 +1452,7 @@ class ForemanReportCardEngine {
             outcome = 'onTime';
           }
         } else if (anyCellCheckmark) {
-          outcome = 'onTime';
+          outcome = anyCellLate ? 'late' : 'onTime';
         } else if (period.today.getTime() <= graceDeadline.getTime()) {
           outcome = 'pending';
         } else {
@@ -5895,7 +5898,7 @@ class ForemanReportCardEngine {
     if (moSt === 'missing') missing.push('Monthly');
     else if (moSt === 'pending') hasPending = true;
 
-    if (missing.length > 0) return `Missing (${missing.length})`;
+    if (missing.length > 0) return 'Missing Reports';
     if (hasPending) return 'Pending';
     return 'Complete';
   }
