@@ -19,6 +19,7 @@ class RubberPpeTrackingEngine {
     this.currentAuditData = null;
     this.activeAssignTarget = null; // { employeeName, itemType: 'gloves' | 'sleeves', preferredSize, location }
     this.excludedEmployeeMap = this.loadExcludedEmployeeMap();
+    this.sleeveApprovedMap = this.loadSleeveApprovedMap();
     this.showUnapprovedClasses = false;
   }
 
@@ -43,10 +44,138 @@ class RubberPpeTrackingEngine {
       }
     });
 
-    // Update toolbar badge on initial load
+    // Update toolbar badge & silently reconcile any manually staged Ready For Delivery items on initial load
     setTimeout(() => {
       this.updateToolbarBadge();
-    }, 400);
+      if (typeof this.reconcileStagedRubberItemsToSwaps === 'function') {
+        this.reconcileStagedRubberItemsToSwaps({ silent: true }).catch(() => {});
+      }
+    }, 600);
+  }
+
+  /**
+   * Loads employees explicitly approved for Rubber Sleeves (overrides AP 1-3 or other roles)
+   */
+  loadSleeveApprovedMap() {
+    const map = new Map();
+    try {
+      let arr = null;
+      if (this.db && this.db.snapshot && this.db.snapshot.configs && Array.isArray(this.db.snapshot.configs.ppe_sleeve_approved_employees)) {
+        arr = this.db.snapshot.configs.ppe_sleeve_approved_employees;
+      }
+      if (!arr) {
+        const raw = localStorage.getItem('sa_ppe_sleeve_approved_employees');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) arr = parsed;
+        }
+      }
+      if (Array.isArray(arr)) {
+        arr.forEach(item => {
+          const name = (item && typeof item === 'object') ? String(item.name || '').trim() : String(item || '').trim();
+          const dateApproved = (item && typeof item === 'object' && item.dateApproved) ? String(item.dateApproved).trim() : '';
+          if (name) {
+            const norm = this.normalizeName(name);
+            map.set(norm, {
+              name,
+              dateApproved: dateApproved || new Date().toISOString().split('T')[0]
+            });
+          }
+        });
+      }
+    } catch (e) {
+      console.warn('Error reading sleeve-approved PPE employees config:', e);
+    }
+    return map;
+  }
+
+  /**
+   * Persists sleeve-approved employee list to localStorage and database snapshot configs
+   */
+  saveSleeveApprovedMap() {
+    try {
+      const list = Array.from(this.sleeveApprovedMap.values());
+      localStorage.setItem('sa_ppe_sleeve_approved_employees', JSON.stringify(list));
+      if (this.db) {
+        if (!this.db.snapshot) this.db.snapshot = { configs: {}, tables: {} };
+        if (!this.db.snapshot.configs) this.db.snapshot.configs = {};
+        this.db.snapshot.configs.ppe_sleeve_approved_employees = list;
+        if (typeof this.db.schedulePersistSnapshot === 'function') {
+          this.db.schedulePersistSnapshot(this.db.snapshot, 500);
+        }
+      }
+    } catch (e) {
+      console.error('Error saving sleeve-approved PPE employees config:', e);
+    }
+  }
+
+  /**
+   * Checks whether an employee has an explicit "Approved for Rubber Sleeves" override.
+   */
+  isEmployeeApprovedForSleeves(empName, altNames = '') {
+    if (!empName || !this.sleeveApprovedMap || this.sleeveApprovedMap.size === 0) return false;
+    const clean = String(empName).trim();
+    const norm = this.normalizeName(clean);
+    if (!norm) return false;
+
+    if (this.sleeveApprovedMap.has(norm)) return true;
+
+    const altArr = String(altNames || '').split(/[;,/|]+/).map(s => s.trim()).filter(Boolean);
+    for (const [key, val] of this.sleeveApprovedMap.entries()) {
+      const entryName = (val && typeof val === 'object' && val.name) ? val.name : key;
+      if (this.isNameMatch(entryName, clean)) return true;
+      if (altArr.length > 0 && altArr.some(alt => this.isNameMatch(entryName, alt))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Sets or clears the "Approved for Rubber Sleeves" flag for an employee.
+   */
+  setEmployeeApprovedForSleeves(empName, isApproved, { silent = false } = {}) {
+    if (!empName) return;
+    const clean = String(empName).trim();
+    const norm = this.normalizeName(clean);
+    if (!norm) return;
+
+    if (isApproved) {
+      const today = new Date();
+      const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      this.sleeveApprovedMap.set(norm, {
+        name: clean,
+        dateApproved: todayIso
+      });
+    } else {
+      this.sleeveApprovedMap.delete(norm);
+      for (const [key, val] of Array.from(this.sleeveApprovedMap.entries())) {
+        const entryName = (val && typeof val === 'object' && val.name) ? val.name : key;
+        if (this.isNameMatch(entryName, clean)) {
+          this.sleeveApprovedMap.delete(key);
+        }
+      }
+    }
+
+    this.saveSleeveApprovedMap();
+    this.compileAuditData();
+    this.updateToolbarBadge();
+
+    const modal = document.getElementById('rubber-ppe-tracking-modal');
+    const body = document.getElementById('rubber-ppe-modal-body');
+    if (modal && modal.classList.contains('active') && body) {
+      this.renderModalContent(body);
+    }
+
+    if (window.sheetNavigator && typeof window.sheetNavigator.renderCurrentSheet === 'function') {
+      window.sheetNavigator.renderCurrentSheet();
+    }
+
+    if (!silent && typeof window.showToast === 'function') {
+      if (isApproved) {
+        window.showToast(`⚡ Marked "${clean}" as Approved for Rubber Sleeves (added to PPE Tracker, Sleeve Swaps & Purchase Needs)`, 'success');
+      } else {
+        window.showToast(`Removed "Approved for Rubber Sleeves" override for "${clean}"`, 'info');
+      }
+    }
   }
 
   /**
@@ -706,8 +835,11 @@ class RubberPpeTrackingEngine {
 
   isNameMatch(nameA, nameB) {
     if (!nameA || !nameB) return false;
+    if (window.employeeResolver && typeof window.employeeResolver.areSameEmployee === 'function') {
+      if (window.employeeResolver.areSameEmployee(nameA, nameB)) return true;
+    }
     if (window.employeeProfileEngine && typeof window.employeeProfileEngine.isNameMatch === 'function') {
-      return window.employeeProfileEngine.isNameMatch(nameA, nameB);
+      if (window.employeeProfileEngine.isNameMatch(nameA, nameB)) return true;
     }
     const nA = this.normalizeName(nameA);
     const nB = this.normalizeName(nameB);
@@ -1025,11 +1157,33 @@ class RubberPpeTrackingEngine {
       const nameNorm = this.normalizeName(name);
       if (nameNorm === 'lost' || nameNorm === 'in testing' || nameNorm.includes('system placeholder')) continue;
 
-      const rawCls = String(emp['Job Classification'] || emp['Classification'] || emp['Class'] || '').trim();
-      const classMeta = this.parseTrackedClassification(rawCls);
-      if (!classMeta) continue; // Only track SUP, GF, F, JRY, and AP 1-7
-
       const altNames = String(emp['Alternate Names'] || '').trim();
+      const rawCls = String(emp['Job Classification'] || emp['Classification'] || emp['Class'] || '').trim();
+      const baseClassMeta = this.parseTrackedClassification(rawCls);
+      const isSleeveApproved = this.isEmployeeApprovedForSleeves(name, altNames);
+      if (!baseClassMeta && !isSleeveApproved) continue; // Only track SUP, GF, F, JRY, AP 1-7, or explicitly sleeve-approved employees
+
+      let classMeta = baseClassMeta ? { ...baseClassMeta } : {
+        code: rawCls || 'PPE',
+        level: 0,
+        tier: 'sleeve_approved',
+        category: rawCls || 'Approved',
+        label: rawCls || 'Sleeve-Approved Personnel',
+        subLabel: 'Approved for Rubber Sleeves',
+        needsGloves: false,
+        needsSleeves: true,
+        ruleSummary: `${rawCls || 'Employee'}: Approved for Rubber Sleeves`
+      };
+
+      const hasSleeveApprovalOverride = isSleeveApproved && (!baseClassMeta || !baseClassMeta.needsSleeves);
+      if (hasSleeveApprovalOverride) {
+        classMeta.needsSleeves = true;
+        classMeta.sleeveApprovedOverride = true;
+        classMeta.ruleSummary = baseClassMeta
+          ? `${baseClassMeta.code}: Gloves AND Sleeves (⚡ Approved for Sleeves)`
+          : `${rawCls || 'Employee'}: Approved for Rubber Sleeves`;
+      }
+
       const jobNumber = String(emp['Job Number'] || emp['Job #'] || emp['Crew'] || '—').trim();
       const gloveSize = String(emp['Glove Size'] || emp['Glove'] || '—').trim();
       const sleeveSize = String(emp['Sleeve Size'] || emp['Sleeve'] || '—').trim();
@@ -1069,7 +1223,7 @@ class RubberPpeTrackingEngine {
       // Excluded employees (non-electric crew discipline or manual crew-locked exclusion list)
       // are not flagged as missing rubber gloves or sleeves.
       // Staged Packed For Delivery items satisfy the missing check while awaiting delivery.
-      const missingGloves = !isExcluded && !hasOrPickedGloves;
+      const missingGloves = !isExcluded && classMeta.needsGloves && !hasOrPickedGloves;
       const missingSleeves = !isExcluded && classMeta.needsSleeves && !hasOrPickedSleeves;
 
       const isMissingBoth = missingGloves && missingSleeves;
@@ -1158,6 +1312,8 @@ class RubberPpeTrackingEngine {
         hasPickedGloves,
         hasPickedSleeves,
         isStagedForDelivery,
+        isSleeveApproved,
+        hasSleeveApprovalOverride,
         missingGloves,
         missingSleeves,
         isMissingBoth,
@@ -2099,8 +2255,13 @@ class RubberPpeTrackingEngine {
               <span style="font-size: 11px; color: #94a3b8; font-weight: 500;">
                 ${this.escapeHtml(clsMeta.label)}
               </span>
+              ${r.hasSleeveApprovalOverride ? `
+                <span class="badge" style="background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border: 1px solid rgba(168, 85, 247, 0.45); font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px;" title="Employee profile has Approved for Rubber Sleeves checked">
+                  ⚡ Approved for Sleeves
+                </span>
+              ` : ''}
             </div>
-            <div style="font-size: 10px; color: ${clsMeta.tier === 'ap1_3' ? '#4ade80' : '#fbbf24'};">
+            <div style="font-size: 10px; color: ${clsMeta.needsSleeves ? '#fbbf24' : '#4ade80'};">
               ${this.escapeHtml(clsMeta.ruleSummary)}
             </div>
           </div>
@@ -3124,55 +3285,18 @@ class RubberPpeTrackingEngine {
       await this.db.persistSnapshot(snap);
     }
 
-    // Add New Assignment row (blank Current Item #) to Glove Swaps / Sleeve Swaps & Trip Planner Picked Swaps
-    const swapKey = sheetKey === 'gloves' ? 'glove_swaps' : 'sleeve_swaps';
-    try {
-      if (window.swapEngine && typeof window.swapEngine.upsertNewAssignmentSwapRow === 'function') {
-        await window.swapEngine.upsertNewAssignmentSwapRow(swapKey, {
-          empName,
-          itemNum: itemIdentifier,
-          itemClass: targetRow['Class'],
-          size: targetRow['Size'] || '',
-          invItemData: targetRow
-        });
-      } else if (typeof this.db.saveManualPick === 'function') {
-        this.db.saveManualPick(swapKey, empName, '', itemIdentifier, 'Ready For Delivery 🚚', true);
-      }
-    } catch (swapErr) {
-      console.warn('Swap sheet staging note:', swapErr);
-    }
-
-    // Record completed Helena shop pick note on today's Trip Planner calendar board & Daily Accomplishments
-    try {
-      await this.recordPickedForDeliveryToTripPlanner({
-        empName,
-        sheetKey,
-        itemIdentifier,
-        dateKey: todayIso,
-        empDestLoc: destLoc,
-        targetRow
-      });
-    } catch (err) {
-      console.warn('Trip planner pick recording note:', err);
-    }
+    // Add New Assignment row (blank Current Item #) to Glove Swaps / Sleeve Swaps,
+    // Trip Planner Picked Swaps, Helena Calendar & Daily Accomplishments
+    await this.syncStagedPackedForDeliveryItem({
+      sheetKey,
+      itemIdentifier,
+      empName,
+      dateIso: todayIso,
+      empDestLoc: destLoc,
+      targetRow
+    });
 
     this.closeQuickAssignModal();
-
-    // Re-render modal and update toolbar badge
-    this.compileAuditData();
-    const modalBody = document.getElementById('rubber-ppe-modal-body');
-    if (modalBody) this.renderModalContent(modalBody);
-    this.updateToolbarBadge();
-
-    // Refresh Trip Planner Picked Swaps & Calendar board
-    if (window.tripPlanner) {
-      if (typeof window.tripPlanner.renderPickedSwapsList === 'function') {
-        window.tripPlanner.renderPickedSwapsList();
-      }
-      if (typeof window.tripPlanner.renderPlanner === 'function') {
-        window.tripPlanner.renderPlanner();
-      }
-    }
 
     // Refresh active sheet view (Inventory or Swaps)
     if (window.sheetNavigator) {
@@ -3185,10 +3309,196 @@ class RubberPpeTrackingEngine {
   }
 
   /**
+   * Shared canonical sync helper for ANY Glove or Sleeve staged as Packed For Delivery / Ready For Delivery
+   * (called from Rubber PPE Compliance Tracker, inline Gloves/Sleeves sheet edits, Add New Item modal,
+   * and startup/sync reconciliation).
+   */
+  async syncStagedPackedForDeliveryItem({ sheetKey, itemIdentifier, empName, dateIso = '', empDestLoc = '', targetRow = null, skipToast = false, skipCalendarNote = false } = {}) {
+    if (!sheetKey || !itemIdentifier || !empName) return false;
+    if (sheetKey !== 'gloves' && sheetKey !== 'sleeves') return false;
+
+    // Resolve canonical employee name & destination city
+    let canonicalName = String(empName).trim();
+    let destLoc = String(empDestLoc || '').trim();
+    if (typeof window !== 'undefined' && window.employeeResolver && typeof window.employeeResolver.resolve === 'function') {
+      const res = window.employeeResolver.resolve(canonicalName);
+      if (res && res.match && !res.isStatus && res.employeeName) {
+        canonicalName = res.employeeName;
+        if (!destLoc && res.location) destLoc = res.location;
+      }
+    }
+    const empRec = this.getEmployeeRecord(canonicalName);
+    if (empRec) {
+      const recName = String(empRec['Employee Name'] || empRec['Name'] || '').trim();
+      if (recName) canonicalName = recName;
+      if (!destLoc && empRec['Location']) {
+        destLoc = (window.getPhysicalLocation ? window.getPhysicalLocation(empRec['Location']) : String(empRec['Location']).replace(/\s*\([^)]*\)\s*/g, '').trim()) || 'Helena';
+      }
+    }
+    if (!destLoc) destLoc = 'Helena';
+
+    const today = new Date();
+    const resolvedDateIso = dateIso || `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+    const snap = this.db ? this.db.getSnapshot() : null;
+    const invTable = snap?.tables?.[sheetKey];
+    const resolvedRow = targetRow || (invTable && Array.isArray(invTable.rows)
+      ? invTable.rows.find(r => this.getItemIdentifier(r) === String(itemIdentifier).trim())
+      : null);
+
+    // 1. Add / update New Assignment row (blank Current Item #) on Glove Swaps / Sleeve Swaps
+    const swapKey = sheetKey === 'gloves' ? 'glove_swaps' : 'sleeve_swaps';
+    try {
+      if (window.swapEngine && typeof window.swapEngine.upsertNewAssignmentSwapRow === 'function') {
+        await window.swapEngine.upsertNewAssignmentSwapRow(swapKey, {
+          empName: canonicalName,
+          itemNum: String(itemIdentifier).trim(),
+          itemClass: resolvedRow ? resolvedRow['Class'] : null,
+          size: resolvedRow ? (resolvedRow['Size'] || '') : '',
+          invItemData: resolvedRow
+        });
+      } else if (this.db && typeof this.db.saveManualPick === 'function') {
+        this.db.saveManualPick(swapKey, canonicalName, '', String(itemIdentifier).trim(), 'Ready For Delivery 🚚', true);
+      }
+    } catch (swapErr) {
+      console.warn('Swap sheet staging note:', swapErr);
+    }
+
+    // 2. Record completed Helena shop pick note on Trip Planner calendar board & Daily Accomplishments
+    if (!skipCalendarNote) {
+      try {
+        await this.recordPickedForDeliveryToTripPlanner({
+          empName: canonicalName,
+          sheetKey,
+          itemIdentifier: String(itemIdentifier).trim(),
+          dateKey: resolvedDateIso,
+          empDestLoc: destLoc,
+          targetRow: resolvedRow,
+          skipToast
+        });
+      } catch (err) {
+        console.warn('Trip planner pick recording note:', err);
+      }
+    }
+
+    // 3. Re-compile audit data, update toolbar badge, and refresh modals/Trip Planner
+    this.compileAuditData();
+    const modalBody = document.getElementById('rubber-ppe-modal-body');
+    const modal = document.getElementById('rubber-ppe-tracking-modal');
+    if (modal && modal.classList.contains('active') && modalBody) {
+      this.renderModalContent(modalBody);
+    }
+    this.updateToolbarBadge();
+
+    if (window.tripPlanner) {
+      if (typeof window.tripPlanner.renderPickedSwapsList === 'function') {
+        window.tripPlanner.renderPickedSwapsList();
+      }
+      if (typeof window.tripPlanner.renderPlanner === 'function') {
+        window.tripPlanner.renderPlanner();
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Scans Gloves and Sleeves inventory for any manually staged Ready For Delivery / Packed For Delivery
+   * items with a Picked For employee that are not yet present on Glove Swaps / Sleeve Swaps,
+   * and automatically reconciles them into Swaps, Trip Planner Picked Swaps, Calendar, and Accomplishments.
+   */
+  async reconcileStagedRubberItemsToSwaps({ silent = true } = {}) {
+    if (!this.db || window.currentRoleMode === 'view_only') return 0;
+    const snap = this.db.getSnapshot();
+    if (!snap || !snap.tables) return 0;
+
+    let reconciledCount = 0;
+    const configs = [
+      { invKey: 'gloves', swapKey: 'glove_swaps', pickHeader: 'Pick List Glove #' },
+      { invKey: 'sleeves', swapKey: 'sleeve_swaps', pickHeader: 'Pick List Sleeve #' }
+    ];
+
+    for (const cfg of configs) {
+      const invTable = snap.tables[cfg.invKey];
+      const swapTable = snap.tables[cfg.swapKey];
+      if (!invTable || !Array.isArray(invTable.rows)) continue;
+
+      const existingPickNums = new Set();
+      if (swapTable && Array.isArray(swapTable.rows)) {
+        swapTable.rows.forEach(sr => {
+          const dc = String(sr['Date Changed'] || '').trim();
+          const st = String(sr['Status'] || '').toLowerCase();
+          if (dc || st.includes('delivered')) return;
+          const pNum = String(sr['Pick List Item #'] || sr[cfg.pickHeader] || sr['Pick List'] || '').trim().toLowerCase();
+          const isPicked = sr['Picked'] === true || String(sr['Picked']).toLowerCase() === 'true' || st.includes('ready for delivery');
+          if (pNum && pNum !== '—' && pNum !== '-' && isPicked) {
+            existingPickNums.add(pNum);
+          }
+        });
+      }
+
+      for (const row of invTable.rows) {
+        const statusLower = String(row['Status'] || '').trim().toLowerCase();
+        const holderLower = String(row['Assigned To'] || row['Holder'] || '').trim().toLowerCase();
+        const isStaged = statusLower === 'ready for delivery' || statusLower === 'packed for delivery' ||
+          (holderLower === 'packed for delivery' && !['on shelf', 'available', 'in stock', 'in testing', 'packed for testing', 'ready for test', 'lost', 'destroyed', 'retired'].includes(statusLower));
+        if (!isStaged) continue;
+
+        const pickedForRaw = String(row['Picked For'] || '').trim();
+        if (!pickedForRaw || /\breclaim\b/i.test(pickedForRaw)) continue;
+
+        const itemNum = this.getItemIdentifier(row);
+        if (!itemNum || itemNum === '—') continue;
+        if (existingPickNums.has(itemNum.toLowerCase())) continue;
+
+        const empClean = pickedForRaw
+          .replace(/\s+picked\s+on\s+.*$/i, '')
+          .replace(/\s*\([^)]*\)\s*/g, ' ')
+          .replace(/\s+\d{4}-\d{2}-\d{2}.*$/, '')
+          .replace(/\s+\d{1,2}\/\d{1,2}\/\d{2,4}.*$/, '')
+          .trim();
+        if (!empClean) continue;
+
+        // Verify this resolves to a real active employee
+        const empRec = this.getEmployeeRecord(empClean);
+        if (!empRec) continue;
+        const empLocRaw = String(empRec['Location'] || '').toLowerCase();
+        if (empLocRaw.includes('previous')) continue;
+
+        // Extract Picked On YYYY-MM-DD (or MM/DD/YYYY from Date Assigned)
+        let dateIso = '';
+        const isoMatch = pickedForRaw.match(/(\d{4}-\d{2}-\d{2})/);
+        if (isoMatch) {
+          dateIso = isoMatch[1];
+        } else {
+          const da = String(row['Date Assigned'] || '').trim();
+          const usMatch = da.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+          if (usMatch) {
+            dateIso = `${usMatch[3]}-${usMatch[1].padStart(2, '0')}-${usMatch[2].padStart(2, '0')}`;
+          }
+        }
+
+        await this.syncStagedPackedForDeliveryItem({
+          sheetKey: cfg.invKey,
+          itemIdentifier: itemNum,
+          empName: empClean,
+          dateIso,
+          targetRow: row,
+          skipToast: silent
+        });
+        existingPickNums.add(itemNum.toLowerCase());
+        reconciledCount++;
+      }
+    }
+
+    return reconciledCount;
+  }
+
+  /**
    * Records a picked/packed PPE item as a completed Helena shop task on today's Trip Planner
    * calendar board so it appears on the calendar and generates a Daily Accomplishments line.
    */
-  async recordPickedForDeliveryToTripPlanner({ empName, sheetKey, itemIdentifier, dateKey, empDestLoc, targetRow }) {
+  async recordPickedForDeliveryToTripPlanner({ empName, sheetKey, itemIdentifier, dateKey, empDestLoc, targetRow, skipToast = false }) {
     if (!empName || !sheetKey || !itemIdentifier) return;
 
     if (!dateKey) {
@@ -3233,30 +3543,55 @@ class RubberPpeTrackingEngine {
     const locSuffix = destCity ? ` (${destCity})` : '';
 
     const noteText = `Picked ${itemSingular} #${itemIdentifier}${specStr} for delivery to ${empName}${crewSuffix}${locSuffix}. (Recorded from Rubber PPE Tracker)`;
+    const expectedTitle = `Picked ${itemSingular}: ${empName} (#${itemIdentifier})`;
 
-    const newTask = {
-      id: 'mt_ppe_pick_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
-      taskCategory: 'office_task',
-      isPersonal: false,
-      title: `Picked ${itemSingular}: ${empName} (#${itemIdentifier})`,
-      certType: '',
-      crewIds: empJob ? [empJob] : [],
-      crewId: empJob,
-      assignedEmployees: [empName],
-      employee: empName,
-      instructor: 'Cody Bechdol (Self)',
-      assignedTo: 'Myself',
-      dateKey: dateKey,
-      date: dateKey,
-      location: 'Helena',
-      time: '',
-      priority: 'Normal',
-      notes: noteText,
-      status: 'Complete',
-      createdAt: nowIso,
-      completedAt: nowIso
-    };
-    tasks.push(newTask);
+    // Deduplicate: if a pick note for this exact item & employee already exists on this date (or any date for this same item #), update it in place
+    const itemToken = `(#${String(itemIdentifier).trim().toLowerCase()})`;
+    const existingIdx = tasks.findIndex(t => {
+      const tTitle = String(t.title || '').toLowerCase();
+      const tId = String(t.id || '');
+      const sameItem = tTitle.includes(itemToken) && tTitle.startsWith(`picked ${itemSingular.toLowerCase()}:`);
+      const sameEmp = this.isNameMatch(String(t.employee || ''), empName) || tTitle.includes(String(empName).toLowerCase());
+      return (sameItem && sameEmp && (t.dateKey === dateKey || tId.startsWith('mt_ppe_pick_')));
+    });
+
+    if (existingIdx !== -1) {
+      const existing = tasks[existingIdx];
+      existing.title = expectedTitle;
+      existing.notes = noteText;
+      existing.location = 'Helena';
+      existing.dateKey = dateKey;
+      existing.date = dateKey;
+      existing.status = 'Complete';
+      existing.employee = empName;
+      existing.assignedEmployees = [empName];
+      existing.crewId = empJob;
+      existing.crewIds = empJob ? [empJob] : [];
+    } else {
+      const newTask = {
+        id: 'mt_ppe_pick_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+        taskCategory: 'office_task',
+        isPersonal: false,
+        title: expectedTitle,
+        certType: '',
+        crewIds: empJob ? [empJob] : [],
+        crewId: empJob,
+        assignedEmployees: [empName],
+        employee: empName,
+        instructor: 'Cody Bechdol (Self)',
+        assignedTo: 'Myself',
+        dateKey: dateKey,
+        date: dateKey,
+        location: 'Helena',
+        time: '',
+        priority: 'Normal',
+        notes: noteText,
+        status: 'Complete',
+        createdAt: nowIso,
+        completedAt: nowIso
+      };
+      tasks.push(newTask);
+    }
 
     if (this.db && typeof this.db.saveManualTasks === 'function') {
       await this.db.saveManualTasks(tasks);
@@ -3282,7 +3617,7 @@ class RubberPpeTrackingEngine {
       }
     }
 
-    if (typeof window.showToast === 'function') {
+    if (!skipToast && typeof window.showToast === 'function') {
       window.showToast(`🚚 Packed ${itemSingular} #${itemIdentifier} for ${empName} — added to Swaps, Picked Swaps, Calendar & Accomplishments!`, 'success');
     }
   }

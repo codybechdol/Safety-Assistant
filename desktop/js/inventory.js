@@ -492,6 +492,14 @@ class InventoryManager {
           </div>
         </div>
 
+        <div style="margin-bottom: 12px; display: none; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 10px 12px;" id="picked-for-group">
+          <label style="display: block; font-size: 11.5px; font-weight: 700; color: #7dd3fc; margin-bottom: 4px;">🚚 PICKED FOR EMPLOYEE</label>
+          <input type="text" id="f-picked-for" list="new-item-employees-datalist" class="form-control" placeholder="Select employee this item is packed for (auto-syncs to Swaps & Trip Planner)...">
+          <div style="font-size: 10.5px; color: #94a3b8; margin-top: 4px;">
+            Automatically formats <code>&lt;Employee&gt; Picked On YYYY-MM-DD</code>, adds to Swaps &amp; Trip Planner Picked Swaps, and logs today's Helena shop pick note.
+          </div>
+        </div>
+
         <div style="margin-bottom: 12px;">
           <label style="display: block; font-size: 11.5px; font-weight: 700; margin-bottom: 4px;">NOTES</label>
           <input type="text" id="f-notes" class="form-control" placeholder="Optional notes...">
@@ -1162,6 +1170,10 @@ class InventoryManager {
         assignedInput.value = '';
       }
     }
+    const pickedForGroup = document.getElementById('picked-for-group');
+    if (pickedForGroup) {
+      pickedForGroup.style.display = (statusVal === 'Ready For Delivery') ? 'block' : 'none';
+    }
     this.updatePreview();
   }
 
@@ -1199,6 +1211,11 @@ class InventoryManager {
       if (statusSelect && (statusSelect.value === 'On Shelf' || !statusSelect.value)) {
         statusSelect.value = 'Assigned';
       }
+    }
+    const pickedForGroup = document.getElementById('picked-for-group');
+    if (pickedForGroup) {
+      const isPacked = assignedVal.toLowerCase() === 'packed for delivery' || (statusSelect && statusSelect.value === 'Ready For Delivery');
+      pickedForGroup.style.display = isPacked ? 'block' : 'none';
     }
     this.updatePreview();
   }
@@ -1341,12 +1358,81 @@ class InventoryManager {
 
     let newRow = {};
 
+    let stagedPickedForSync = null;
+
     if (cat === 'gloves' || cat === 'sleeves') {
       const isGlove = cat === 'gloves';
       const itemHeader = isGlove ? 'Glove' : 'Sleeve';
       const eslId = document.getElementById('f-esl-id') ? document.getElementById('f-esl-id').value.trim() : '';
       const size = document.getElementById('f-size') ? document.getElementById('f-size').value : (isGlove ? '10' : '20');
       const itemClass = document.getElementById('f-class') ? document.getElementById('f-class').value : '2';
+
+      let finalStatus = status;
+      let finalAssignedTo = assignedTo;
+      let finalLocation = location;
+      let pickedForVal = '';
+
+      const isReadyDelivery = finalStatus === 'Ready For Delivery' || finalAssignedTo.toLowerCase() === 'packed for delivery';
+      const rawPickedInput = document.getElementById('f-picked-for') ? document.getElementById('f-picked-for').value.trim() : '';
+      if (isReadyDelivery && rawPickedInput) {
+        let canonicalEmp = rawPickedInput.replace(/\s+picked\s+on\s+.*$/i, '').trim();
+        let destLoc = '';
+        if (window.employeeResolver && typeof window.employeeResolver.resolve === 'function') {
+          const res = window.employeeResolver.resolve(canonicalEmp);
+          if (res && res.match && !res.isStatus && res.employeeName) {
+            canonicalEmp = res.employeeName;
+            if (res.location) destLoc = res.location;
+          }
+        }
+        const empTable = this.db.getTable('employees');
+        if (empTable && Array.isArray(empTable.rows)) {
+          const empMatch = empTable.rows.find(e => {
+            const n = String(e['Employee Name'] || e['Name'] || Object.values(e)[0] || '').trim();
+            if (!n) return false;
+            if (n.toLowerCase() === canonicalEmp.toLowerCase()) return true;
+            return window.employeeResolver && typeof window.employeeResolver.areSameEmployee === 'function' && window.employeeResolver.areSameEmployee(n, canonicalEmp);
+          });
+          if (empMatch) {
+            canonicalEmp = String(empMatch['Employee Name'] || empMatch['Name'] || canonicalEmp).trim();
+            const rawLoc = String(empMatch['Location'] || '').trim();
+            if (rawLoc) {
+              destLoc = (window.getPhysicalLocation ? window.getPhysicalLocation(rawLoc) : rawLoc.replace(/\s*\([^)]*\)\s*/g, '').trim()) || destLoc;
+            }
+          }
+        }
+        if (!destLoc) destLoc = 'Helena';
+
+        // Location rubber class compliance check
+        if (window.ppeTrackingEngine && typeof window.ppeTrackingEngine.getLocationRubberClassApproval === 'function') {
+          const locApproval = window.ppeTrackingEngine.getLocationRubberClassApproval(destLoc);
+          if (!window.ppeTrackingEngine.isItemClassApprovedForLocation(itemClass, locApproval)) {
+            const confirmMsg = `⚠️ LOCATION COMPLIANCE WARNING:\n\n` +
+              `Location "${destLoc}" is approved for ${locApproval} rubber PPE.\n` +
+              `Item #${itemNum} is Class ${itemClass}.\n\n` +
+              `Packing this item for ${canonicalEmp} violates location rubber PPE approval standards.\n\n` +
+              `Do you want to override and pack for delivery anyway?`;
+            if (!confirm(confirmMsg)) {
+              return;
+            }
+          }
+        }
+
+        const today = new Date();
+        const pickDateIso = (rawDateAssigned && /^\d{4}-\d{2}-\d{2}$/.test(rawDateAssigned))
+          ? rawDateAssigned
+          : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+        pickedForVal = `${canonicalEmp} Picked On ${pickDateIso}`;
+        finalStatus = 'Ready For Delivery';
+        finalAssignedTo = 'Packed For Delivery';
+        finalLocation = "Cody's Truck";
+        stagedPickedForSync = {
+          sheetKey: cat,
+          itemIdentifier: itemNum,
+          empName: canonicalEmp,
+          dateIso: pickDateIso,
+          empDestLoc: destLoc
+        };
+      }
 
       newRow = {
         [itemHeader]: itemNum,
@@ -1356,11 +1442,11 @@ class InventoryManager {
         'Class': itemClass,
         'Test Date': testDate,
         'Date Assigned': dateAssigned,
-        'Location': location,
-        'Status': status,
-        'Assigned To': assignedTo,
+        'Location': finalLocation,
+        'Status': finalStatus,
+        'Assigned To': finalAssignedTo,
         'Change Out Date': changeOutDate,
-        'Picked For': '',
+        'Picked For': pickedForVal,
         'Notes': notes
       };
     } else if (cat === 'blankets') {
@@ -1522,6 +1608,19 @@ class InventoryManager {
     // Add row to LocalDatabase with originReason for history tracking
     await this.db.addRow(cat, newRow, originReason);
 
+    // If added as Ready For Delivery for an employee, sync to Swaps, Trip Planner Picked Swaps, Calendar & Accomplishments
+    if (stagedPickedForSync && window.ppeTrackingEngine && typeof window.ppeTrackingEngine.syncStagedPackedForDeliveryItem === 'function') {
+      try {
+        await window.ppeTrackingEngine.syncStagedPackedForDeliveryItem({
+          ...stagedPickedForSync,
+          targetRow: newRow,
+          skipToast: true
+        });
+      } catch (err) {
+        console.warn('Add New Item Packed For Delivery sync note:', err);
+      }
+    }
+
     this.closeModal();
 
     // Switch to added sheet tab and refresh grid (clears filter so full list is visible with new item at the top)
@@ -1537,7 +1636,11 @@ class InventoryManager {
     }
 
     // Show toast
-    this.showToast(`✅ Successfully added Item #${itemNum} to ${table ? table.name : cat}!`);
+    if (stagedPickedForSync) {
+      this.showToast(`🚚 Added Item #${itemNum} Packed For Delivery for ${stagedPickedForSync.empName} — synced to Swaps, Trip Planner & Accomplishments!`);
+    } else {
+      this.showToast(`✅ Successfully added Item #${itemNum} to ${table ? table.name : cat}!`);
+    }
   }
 
   /**

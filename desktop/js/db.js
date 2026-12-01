@@ -456,6 +456,7 @@ class LocalDatabase {
       { cfgKey: 'dismissed_tasks', lsKeys: ['sa_dismissed_tasks'] },
       { cfgKey: 'emp_preferred_classes', lsKeys: ['sa_emp_preferred_classes'] },
       { cfgKey: 'ppe_excluded_employees', lsKeys: ['sa_ppe_excluded_employees'] },
+      { cfgKey: 'ppe_sleeve_approved_employees', lsKeys: ['sa_ppe_sleeve_approved_employees'] },
       { cfgKey: 'aging_rules_config', lsKeys: ['sa_aging_rules_config'] },
       { cfgKey: 'EXPIRING_CERTS_CONFIG', lsKeys: ['EXPIRING_CERTS_CONFIG'] },
       { cfgKey: 'EXPIRING_CERTS_DELETED_KEYS', lsKeys: ['EXPIRING_CERTS_DELETED_KEYS'] },
@@ -543,6 +544,7 @@ class LocalDatabase {
     writeJsonKeys(cfg.dismissed_tasks, ['sa_dismissed_tasks']);
     writeJsonKeys(cfg.emp_preferred_classes, ['sa_emp_preferred_classes']);
     writeJsonKeys(cfg.ppe_excluded_employees, ['sa_ppe_excluded_employees']);
+    writeJsonKeys(cfg.ppe_sleeve_approved_employees, ['sa_ppe_sleeve_approved_employees']);
     writeJsonKeys(cfg.aging_rules_config, ['sa_aging_rules_config']);
     writeJsonKeys(cfg.EXPIRING_CERTS_CONFIG, ['EXPIRING_CERTS_CONFIG']);
     writeJsonKeys(cfg.EXPIRING_CERTS_DELETED_KEYS, ['EXPIRING_CERTS_DELETED_KEYS']);
@@ -5817,7 +5819,7 @@ class LocalDatabase {
       'CREW_IMPORT_ORDER', 'FY_TRANSITION_ALIAS_MAP',
       'CREW_IMPORT_LEAD_SELECTIONS', 'CREW_IMPORT_MISSING_ROSTER_ACTIONS',
       'CREW_IMPORT_PRIMARY_JOB_SELECTIONS', 'sa_certs_config',
-      'sa_ppe_excluded_employees', 'sa_emp_preferred_classes'
+      'sa_ppe_excluded_employees', 'sa_ppe_sleeve_approved_employees', 'sa_emp_preferred_classes'
     ];
     keysToRemove.forEach(k => {
       try { localStorage.removeItem(k); } catch { /* ignore */ }

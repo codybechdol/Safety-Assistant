@@ -812,7 +812,7 @@ class SwapGenerationEngine {
     shelfRetestItems.sort((a, b) => a.itemNum.localeCompare(b.itemNum, undefined, { numeric: true }));
 
     // Helper to evaluate if employee qualifies for mandatory gloves or sleeves
-    const isQualifyingEmployee = (classification) => {
+    const isQualifyingEmployee = (classification, empName = '', altNames = '') => {
       const c = String(classification || '').trim().toUpperCase();
       if (isGloves) {
         // Gloves: Mandated for lineworkers, electrical apprentices, substation, and ops leaders
@@ -821,7 +821,10 @@ class SwapGenerationEngine {
         if (/apprentice|journeyman|foreman|lineman|line\s*worker/i.test(c)) return true;
         return false;
       } else {
-        // Sleeves: Mandated for AP 4-7, JRY, JRY OP, WT, SUP, GF, F, GTO F
+        // Sleeves: Mandated for AP 4-7, JRY, JRY OP, WT, SUP, GF, F, GTO F, OR employees explicitly Approved for Sleeves
+        if (empName && typeof window !== 'undefined' && window.ppeTrackingEngine && typeof window.ppeTrackingEngine.isEmployeeApprovedForSleeves === 'function') {
+          if (window.ppeTrackingEngine.isEmployeeApprovedForSleeves(empName, altNames)) return true;
+        }
         if (['SUP', 'GF', 'F', 'GTO F', 'JRY', 'JRY OP', 'WT'].includes(c)) return true;
         if (/^AP\s*[4-7]$/i.test(c)) return true;
         if (/journeyman|foreman|lineman/i.test(c) && !/ap\s*[1-3]/i.test(c)) return true;
@@ -943,7 +946,8 @@ class SwapGenerationEngine {
       if (hasAssignment) return;
 
       const classification = empClassificationMap[nameLower] || '';
-      if (!isQualifyingEmployee(classification)) {
+      const altNames = String(empRow['Alternate Names'] || '').trim();
+      if (!isQualifyingEmployee(classification, canonicalName, altNames)) {
         return;
       }
 

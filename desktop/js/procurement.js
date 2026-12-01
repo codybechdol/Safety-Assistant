@@ -2970,8 +2970,12 @@ class ProcurementEngine {
         if (!isNaN(ld.getTime()) && ld < new Date()) return;
       }
 
-      const meta = this.parseTrackedClassification(empRec.classification);
-      if (!meta) return;
+      const baseMeta = this.parseTrackedClassification(empRec.classification);
+      const isSleeveApproved = !!(window.ppeTrackingEngine && typeof window.ppeTrackingEngine.isEmployeeApprovedForSleeves === 'function' && window.ppeTrackingEngine.isEmployeeApprovedForSleeves(empRec.name));
+      if (!baseMeta && !isSleeveApproved) return;
+      const meta = baseMeta
+        ? { ...baseMeta, needsSleeves: Boolean(baseMeta.needsSleeves || isSleeveApproved) }
+        : { code: empRec.classification || 'Approved', needsGloves: false, needsSleeves: true };
 
       if (this.isEmployeePpeExcluded(empRec.name)) return;
 

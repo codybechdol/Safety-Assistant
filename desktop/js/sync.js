@@ -2354,6 +2354,12 @@ class SyncEngine {
       if (typeof window.ppeTrackingEngine.loadExcludedEmployeeMap === 'function') {
         window.ppeTrackingEngine.excludedEmployeeMap = window.ppeTrackingEngine.loadExcludedEmployeeMap();
       }
+      if (typeof window.ppeTrackingEngine.loadSleeveApprovedMap === 'function') {
+        window.ppeTrackingEngine.sleeveApprovedMap = window.ppeTrackingEngine.loadSleeveApprovedMap();
+      }
+      if (typeof window.ppeTrackingEngine.reconcileStagedRubberItemsToSwaps === 'function') {
+        window.ppeTrackingEngine.reconcileStagedRubberItemsToSwaps({ silent: true }).catch(() => {});
+      }
       if (typeof window.ppeTrackingEngine.compileAuditData === 'function') {
         window.ppeTrackingEngine.compileAuditData();
       }

@@ -608,7 +608,7 @@ class EmployeeNameResolver {
       ['cody', 'kody', 'codie'],
       ['cory', 'kory', 'corey'],
       ['dustin', 'dusty'],
-      ['mitchell', 'mitch'],
+      ['mitchell', 'mitchel', 'mitch'],
       ['cameron', 'cam'],
       ['bradley', 'brad'],
       ['clifford', 'clifton', 'cliff', 'clif'],

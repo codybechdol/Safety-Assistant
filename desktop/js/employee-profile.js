@@ -1808,6 +1808,16 @@ class EmployeeProfileEngine {
     const statusOptions = ['Active', 'Weeds', 'Light Duty', 'Vacation', 'Leave', 'Medical', 'Pending'];
     const isMasterAdmin = Boolean(window.supabaseSync && window.supabaseSync.isMasterAdmin());
 
+    const roleMeta = (window.ppeTrackingEngine && typeof window.ppeTrackingEngine.parseTrackedClassification === 'function')
+      ? window.ppeTrackingEngine.parseTrackedClassification(curRole)
+      : null;
+    const autoRequiresSleeves = Boolean(roleMeta && roleMeta.needsSleeves);
+    const isSleeveApproved = Boolean(
+      window.ppeTrackingEngine && typeof window.ppeTrackingEngine.isEmployeeApprovedForSleeves === 'function'
+        ? window.ppeTrackingEngine.isEmployeeApprovedForSleeves(data.displayName, data.alternateNames || '')
+        : false
+    );
+
     return `
       <div style="background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 8px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);">
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px; margin-bottom: 18px; flex-wrap: wrap; gap: 10px;">
@@ -1887,6 +1897,27 @@ class EmployeeProfileEngine {
                 ${sleeveSizes.map(s => `<option value="${s}" ${s.toLowerCase() === curSleeve.toLowerCase() ? 'selected' : ''}>${s}</option>`).join('')}
                 ${curSleeve && !sleeveSizes.some(s => s.toLowerCase() === curSleeve.toLowerCase()) ? `<option value="${this.escapeHtml(curSleeve)}" selected>${this.escapeHtml(curSleeve)}</option>` : ''}
               </select>
+            </div>
+
+            <div style="background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 6px; padding: 10px 12px;">
+              <label style="display: flex; align-items: center; gap: 8px; cursor: ${autoRequiresSleeves ? 'default' : 'pointer'}; font-size: 12px; font-weight: 700; color: #e9d5ff; user-select: none;">
+                <input type="checkbox"
+                       id="edit-emp-approved-sleeves"
+                       ${(autoRequiresSleeves || isSleeveApproved) ? 'checked' : ''}
+                       ${autoRequiresSleeves ? 'disabled' : ''}
+                       style="width: 15px; height: 15px; accent-color: #a855f7; cursor: ${autoRequiresSleeves ? 'not-allowed' : 'pointer'};" />
+                <span>⚡ Approved for Sleeves</span>
+                ${autoRequiresSleeves ? `
+                  <span class="badge" style="background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); font-size: 9.5px; padding: 1px 6px; border-radius: 4px;">
+                    Auto (${this.escapeHtml(roleMeta.code)})
+                  </span>
+                ` : ''}
+              </label>
+              <div style="font-size: 10.5px; color: #94a3b8; margin-top: 5px; line-height: 1.4;">
+                ${autoRequiresSleeves
+                  ? `Classification <strong>${this.escapeHtml(roleMeta.code)}</strong> automatically requires Rubber Gloves &amp; Sleeves.`
+                  : `Check when an AP 1–3 apprentice (or other role) is approved for work requiring rubber sleeves. Adds them to the Rubber PPE Tracker, Sleeve Swaps &amp; Purchase Needs.`}
+              </div>
             </div>
           </div>
 
@@ -2841,6 +2872,10 @@ class EmployeeProfileEngine {
     const newAltNames = getVal('edit-emp-alt-names');
     const newHireRaw = getVal('edit-emp-hire-date');
     const newStatusChoice = getVal('edit-emp-status');
+    const approvedSleevesEl = document.getElementById('edit-emp-approved-sleeves');
+    if (approvedSleevesEl && !approvedSleevesEl.disabled && window.ppeTrackingEngine && typeof window.ppeTrackingEngine.setEmployeeApprovedForSleeves === 'function') {
+      window.ppeTrackingEngine.setEmployeeApprovedForSleeves(displayName, Boolean(approvedSleevesEl.checked), { silent: true });
+    }
 
     let formattedHireDate = '';
     let newStatus = newStatusChoice || '';
@@ -3356,10 +3391,34 @@ class EmployeeProfileEngine {
     const hasGloves = allEq.some(e => e.eqKey === 'gloves');
     const hasSleeves = allEq.some(e => e.eqKey === 'sleeves');
 
-    // 1. Fully equipped with both Gloves & Sleeves (applies to JRY, Supervision, AP 4-7, etc.)
-    if (hasGloves && hasSleeves) {
+    // Also check staged Packed For Delivery items & Approved for Sleeves override via ppeTrackingEngine
+    const isSleeveApproved = !!(window.ppeTrackingEngine && typeof window.ppeTrackingEngine.isEmployeeApprovedForSleeves === 'function' && window.ppeTrackingEngine.isEmployeeApprovedForSleeves(empName, data.alternateNames || ''));
+    let pickedGloves = [];
+    let pickedSleeves = [];
+    if (window.ppeTrackingEngine && typeof window.ppeTrackingEngine.compileAuditData === 'function') {
+      const ppeAudit = window.ppeTrackingEngine.compileAuditData();
+      const ppeRec = (ppeAudit?.records || []).find(r => window.ppeTrackingEngine.isNameMatch(r.name, empName));
+      if (ppeRec) {
+        pickedGloves = ppeRec.pickedGloves || [];
+        pickedSleeves = ppeRec.pickedSleeves || [];
+      }
+    }
+    const hasOrPickedGloves = hasGloves || pickedGloves.length > 0;
+    const hasOrPickedSleeves = hasSleeves || pickedSleeves.length > 0;
+    const effectiveNeedsSleeves = Boolean((classMeta && classMeta.needsSleeves) || isSleeveApproved);
+
+    // 1. Fully equipped / staged with both Gloves & Sleeves
+    if (hasOrPickedGloves && hasOrPickedSleeves) {
       const codeLabel = classMeta ? classMeta.code : (data.role || 'Equipped');
-      const ruleText = classMeta ? classMeta.ruleSummary : 'Rubber Gloves and Sleeves are both assigned and active.';
+      const ruleText = classMeta
+        ? (isSleeveApproved && !classMeta.needsSleeves ? `${classMeta.code}: Gloves AND Sleeves (⚡ Approved for Sleeves)` : classMeta.ruleSummary)
+        : 'Rubber Gloves and Sleeves are both assigned or staged for delivery.';
+      const glovePill = hasGloves
+        ? `<span style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);">🧤 Gloves Assigned (Size ${this.escapeHtml(data.gloveSize || 'Std')})</span>`
+        : `<span style="background: rgba(14, 165, 233, 0.2); color: #7dd3fc; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.4);">🚚 Gloves Picked For Delivery (#${this.escapeHtml(pickedGloves[0].itemNum)})</span>`;
+      const sleevePill = hasSleeves
+        ? `<span style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);">🦾 Sleeves Assigned (Size ${this.escapeHtml(data.sleeveSize || 'Std')})</span>`
+        : `<span style="background: rgba(14, 165, 233, 0.2); color: #7dd3fc; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.4);">🚚 Sleeves Picked For Delivery (#${this.escapeHtml(pickedSleeves[0].itemNum)})</span>`;
       return prefixBanner + `
         <div class="ppe-profile-compliance-card" style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; padding: 12px 16px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 10px;">
@@ -3377,16 +3436,19 @@ class EmployeeProfileEngine {
             </div>
           </div>
           <div style="display: flex; gap: 6px; font-size: 11px; flex-wrap: wrap; align-items: center;">
-            <span style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);">🧤 Gloves Assigned (Size ${this.escapeHtml(data.gloveSize || 'Std')})</span>
-            <span style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);">🦾 Sleeves Assigned (Size ${this.escapeHtml(data.sleeveSize || 'Std')})</span>
+            ${glovePill}
+            ${sleevePill}
             ${classMeta ? excludeBtnHtml : ''}
           </div>
         </div>
       `;
     }
 
-    // 2. Tracked AP 1-3: Gloves only required and assigned
-    if (classMeta && !classMeta.needsSleeves && hasGloves) {
+    // 2. Tracked AP 1-3 (NOT sleeve-approved): Gloves only required and assigned/staged
+    if (classMeta && !effectiveNeedsSleeves && hasOrPickedGloves) {
+      const glovePill = hasGloves
+        ? `<span style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);">🧤 Gloves Assigned (Size ${this.escapeHtml(data.gloveSize || 'Std')})</span>`
+        : `<span style="background: rgba(14, 165, 233, 0.2); color: #7dd3fc; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.4);">🚚 Gloves Picked For Delivery (#${this.escapeHtml(pickedGloves[0].itemNum)})</span>`;
       return prefixBanner + `
         <div class="ppe-profile-compliance-card" style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; padding: 12px 16px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 10px;">
@@ -3404,21 +3466,25 @@ class EmployeeProfileEngine {
             </div>
           </div>
           <div style="display: flex; gap: 6px; font-size: 11px; flex-wrap: wrap; align-items: center;">
-            <span style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);">🧤 Gloves Assigned (Size ${this.escapeHtml(data.gloveSize || 'Std')})</span>
+            ${glovePill}
             ${excludeBtnHtml}
           </div>
         </div>
       `;
     }
 
-    // If classification is not tracked for mandatory PPE (e.g. Office, non-lineman) or employee is on the exclusion list, do not show missing warnings
-    if (!classMeta || isSwapsExcluded) return prefixBanner;
+    // If classification is not tracked for mandatory PPE and not sleeve-approved, or employee is on the exclusion list, do not show missing warnings
+    if ((!classMeta && !isSleeveApproved) || isSwapsExcluded) return prefixBanner;
 
-    const needsGloves = !!classMeta.needsGloves;
-    const needsSleeves = !!classMeta.needsSleeves;
+    const effectiveMeta = classMeta
+      ? { ...classMeta, needsSleeves: effectiveNeedsSleeves }
+      : { code: data.role || 'Approved', needsGloves: false, needsSleeves: true, ruleSummary: 'Approved for Rubber Sleeves' };
 
-    const missingGloves = needsGloves && !hasGloves;
-    const missingSleeves = needsSleeves && !hasSleeves;
+    const needsGloves = !!effectiveMeta.needsGloves;
+    const needsSleeves = !!effectiveMeta.needsSleeves;
+
+    const missingGloves = needsGloves && !hasOrPickedGloves;
+    const missingSleeves = needsSleeves && !hasOrPickedSleeves;
 
     if (!missingGloves && !missingSleeves) {
       return prefixBanner;
@@ -3434,10 +3500,10 @@ class EmployeeProfileEngine {
 
     let html = prefixBanner + `<div class="ppe-compliance-action-section" style="margin-bottom: 20px; display: flex; flex-direction: column; gap: 14px;">`;
     if (missingGloves) {
-      html += this.renderPpeItemProgressiveWorkflow(data, classMeta, 'gloves');
+      html += this.renderPpeItemProgressiveWorkflow(data, effectiveMeta, 'gloves');
     }
     if (missingSleeves) {
-      html += this.renderPpeItemProgressiveWorkflow(data, classMeta, 'sleeves');
+      html += this.renderPpeItemProgressiveWorkflow(data, effectiveMeta, 'sleeves');
     }
     html += `
       <div style="display: flex; justify-content: flex-end; align-items: center; padding-top: 4px;">

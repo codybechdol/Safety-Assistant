@@ -15416,10 +15416,11 @@ class SheetNavigator {
       let initialVal = '';
       const header = (td.dataset.header || '').toLowerCase();
       const isAssignedCol = (header.includes('assigned') || header === 'holder') && !header.includes('date');
+      const isPickedForCol = (this.currentSheetKey === 'gloves' || this.currentSheetKey === 'sleeves') && /^picked\s*for$/i.test(header);
       const isEmpDepartureCol = this.currentSheetKey === 'employees' && (header === 'location' || header === 'last day reason');
       const isLocationApprovalCol = this.currentSheetKey === 'locations' && (header.includes('rubber class') || header.includes('approval') || header === 'direction');
       const isTrainingStatusCol = this.currentSheetKey === 'training_tracking' && (header === 'status' || header === 'training status');
-      const hasAutocomplete = isAssignedCol || isEmpDepartureCol || isLocationApprovalCol || isTrainingStatusCol;
+      const hasAutocomplete = isAssignedCol || isPickedForCol || isEmpDepartureCol || isLocationApprovalCol || isTrainingStatusCol;
 
       td.addEventListener('focus', () => {
         const targetCell = td;
@@ -16105,24 +16106,104 @@ class SheetNavigator {
             }
 
             // Packed For Delivery (Truck staging for field delivery)
+            const isRubberSheet = this.currentSheetKey === 'gloves' || this.currentSheetKey === 'sleeves';
+            const isPickedForEdit = isRubberSheet && /^picked\s*for$/i.test(header);
             const isPackedDelivery = valLower === 'packed for delivery' || valLower === 'ready for delivery';
-            if ((isAssignedCol || isStatusCol) && isPackedDelivery) {
+
+            // Helper to resolve employee name, destination location, and run location rubber class approval check
+            const resolvePackedEmployee = (rawEmpInput) => {
+              let empStr = String(rawEmpInput || '').trim()
+                .replace(/\s+picked\s+on\s+.*$/i, '')
+                .replace(/\s*\([^)]*\)\s*/g, ' ')
+                .replace(/\s+\d{4}-\d{2}-\d{2}.*$/, '')
+                .replace(/\s+\d{1,2}\/\d{1,2}\/\d{2,4}.*$/, '')
+                .trim();
+              if (!empStr) return null;
+
+              let canonicalName = empStr;
+              let destLoc = '';
+              if (window.employeeResolver && typeof window.employeeResolver.resolve === 'function') {
+                const res = window.employeeResolver.resolve(empStr);
+                if (res && res.match && !res.isStatus && res.employeeName) {
+                  canonicalName = res.employeeName;
+                  if (res.location) destLoc = res.location;
+                }
+              }
+              const empTable = this.db ? this.db.getTable('employees') : null;
+              if (empTable && Array.isArray(empTable.rows)) {
+                const empMatch = empTable.rows.find(e => {
+                  const n = String(e['Employee Name'] || e['Name'] || Object.values(e)[0] || '').trim();
+                  if (!n) return false;
+                  if (n.toLowerCase() === canonicalName.toLowerCase() || n.toLowerCase() === empStr.toLowerCase()) return true;
+                  if (window.employeeResolver && typeof window.employeeResolver.areSameEmployee === 'function') {
+                    return window.employeeResolver.areSameEmployee(n, empStr);
+                  }
+                  return false;
+                });
+                if (empMatch) {
+                  canonicalName = String(empMatch['Employee Name'] || empMatch['Name'] || canonicalName).trim();
+                  const rawLoc = String(empMatch['Location'] || '').trim();
+                  if (rawLoc) {
+                    destLoc = (window.getPhysicalLocation ? window.getPhysicalLocation(rawLoc) : rawLoc.replace(/\s*\([^)]*\)\s*/g, '').trim()) || destLoc;
+                  }
+                }
+              }
+              return { canonicalName, destLoc: destLoc || 'Helena' };
+            };
+
+            const applyPackedForDeliveryStage = async ({ empInfo = null, pickDateIso = '' } = {}) => {
               const today = new Date();
-              const todayFormatted = `${String(today.getMonth() + 1).padStart(2, '0')}/${String(today.getDate()).padStart(2, '0')}/${today.getFullYear()}`;
+              const yyyy = today.getFullYear();
+              const mm = String(today.getMonth() + 1).padStart(2, '0');
+              const dd = String(today.getDate()).padStart(2, '0');
+              const resolvedIso = (pickDateIso && /^\d{4}-\d{2}-\d{2}$/.test(pickDateIso)) ? pickDateIso : `${yyyy}-${mm}-${dd}`;
+              const isoParts = resolvedIso.split('-');
+              const resolvedMdy = `${isoParts[1]}/${isoParts[2]}/${isoParts[0]}`;
 
               const targetAssigned = 'Packed For Delivery';
               const targetStatus = 'Ready For Delivery';
               const targetLoc = "Cody's Truck";
-              const targetDate = todayFormatted;
+              const targetDate = resolvedMdy;
+              const targetPickedFor = empInfo ? `${empInfo.canonicalName} Picked On ${resolvedIso}` : (pickedColName ? String(tableRow[pickedColName] || '').trim() : '');
 
-              newVal = isAssignedCol ? targetAssigned : targetStatus;
-              targetCell.textContent = newVal;
+              // Location rubber class compliance check against employee destination location
+              if (isRubberSheet && empInfo && empInfo.destLoc) {
+                const itemClass = tableRow[classColName || 'Class'];
+                const locApproval = window.ppeTrackingEngine
+                  ? window.ppeTrackingEngine.getLocationRubberClassApproval(empInfo.destLoc)
+                  : (window.employeeProfileEngine ? window.employeeProfileEngine.getLocationRubberClassApproval(empInfo.destLoc) : 'CL2');
+                const isApproved = window.ppeTrackingEngine
+                  ? window.ppeTrackingEngine.isItemClassApprovedForLocation(itemClass, locApproval)
+                  : (window.employeeProfileEngine ? window.employeeProfileEngine.isItemClassApprovedForLocation(itemClass, locApproval) : true);
+                if (!isApproved) {
+                  const confirmMsg = `⚠️ LOCATION COMPLIANCE WARNING:\n\n` +
+                    `Location "${empInfo.destLoc}" is approved for ${locApproval} rubber PPE.\n` +
+                    `Item #${itemIdentifier} is Class ${itemClass}.\n\n` +
+                    `Packing this item for ${empInfo.canonicalName} violates location rubber PPE approval standards.\n\n` +
+                    `Do you want to override and pack for delivery anyway?`;
+                  if (!confirm(confirmMsg)) {
+                    return false;
+                  }
+                }
+              }
+
+              if (isAssignedCol) {
+                newVal = targetAssigned;
+                targetCell.textContent = newVal;
+              } else if (isStatusCol) {
+                newVal = targetStatus;
+                targetCell.textContent = newVal;
+              } else if (isPickedForEdit && empInfo) {
+                newVal = targetPickedFor;
+                targetCell.textContent = newVal;
+              }
 
               if (tableRow) {
                 if (assignedColName) tableRow[assignedColName] = targetAssigned;
                 if (statusColName) tableRow[statusColName] = targetStatus;
                 if (locationColName) tableRow[locationColName] = targetLoc;
                 if (dateAssignedColName) tableRow[dateAssignedColName] = targetDate;
+                if (pickedColName && empInfo) tableRow[pickedColName] = targetPickedFor;
               }
 
               const curTestDate = testDateColName ? (tableRow[testDateColName] || '') : '';
@@ -16146,14 +16227,94 @@ class SheetNavigator {
               if (statusColName) { await queueCell(statusColName, targetStatus, true); updateRowCell(statusColName, targetStatus); }
               if (locationColName) { await queueCell(locationColName, targetLoc, true); updateRowCell(locationColName, targetLoc); }
               if (dateAssignedColName) { await queueCell(dateAssignedColName, targetDate, true); updateRowCell(dateAssignedColName, targetDate); }
+              if (pickedColName && empInfo) { await queueCell(pickedColName, targetPickedFor, true); updateRowCell(pickedColName, targetPickedFor); }
               if (chgOutColName && calculatedChgOut && calculatedChgOut !== 'N/A') {
                 await queueCell(chgOutColName, calculatedChgOut, true);
                 updateRowCell(chgOutColName, calculatedChgOut);
               }
 
-              await this.db.recordItemHistoryEvent(sheetName, tableRow, "Packed For Delivery (Cody's Truck)");
+              await this.db.recordItemHistoryEvent(
+                sheetName,
+                tableRow,
+                empInfo ? `Packed For Delivery (${empInfo.canonicalName})` : "Packed For Delivery (Cody's Truck)"
+              );
+
+              if (isRubberSheet && empInfo && window.ppeTrackingEngine && typeof window.ppeTrackingEngine.syncStagedPackedForDeliveryItem === 'function') {
+                try {
+                  await window.ppeTrackingEngine.syncStagedPackedForDeliveryItem({
+                    sheetKey: this.currentSheetKey,
+                    itemIdentifier,
+                    empName: empInfo.canonicalName,
+                    dateIso: resolvedIso,
+                    empDestLoc: empInfo.destLoc,
+                    targetRow: tableRow
+                  });
+                } catch (syncErr) {
+                  console.warn('Packed For Delivery sync note:', syncErr);
+                }
+              }
+
+              return true;
+            };
+
+            if ((isAssignedCol || isStatusCol) && isPackedDelivery) {
+              const existingPickedRaw = pickedColName ? String(tableRow[pickedColName] || '').trim() : '';
+              const existingEmpInfo = (existingPickedRaw && !/\breclaim\b/i.test(existingPickedRaw))
+                ? resolvePackedEmployee(existingPickedRaw)
+                : null;
+
+              let chosenEmpInfo = existingEmpInfo;
+              let chosenDateIso = '';
+              if (isRubberSheet) {
+                const pickResult = await this.promptPackForDeliveryEmployee(
+                  itemIdentifier,
+                  this.currentSheetKey,
+                  existingEmpInfo ? existingEmpInfo.canonicalName : ''
+                );
+                if (!pickResult) {
+                  targetCell.textContent = initialVal || '';
+                  return;
+                }
+                if (!pickResult.skipEmployee && pickResult.empName) {
+                  chosenEmpInfo = resolvePackedEmployee(pickResult.empName);
+                } else if (pickResult.skipEmployee) {
+                  chosenEmpInfo = null;
+                }
+                chosenDateIso = pickResult.dateIso || '';
+              }
+
+              const ok = await applyPackedForDeliveryStage({ empInfo: chosenEmpInfo, pickDateIso: chosenDateIso });
+              if (!ok) {
+                targetCell.textContent = initialVal || '';
+                return;
+              }
               flashSuccess();
               return;
+            }
+
+            // Direct edit of Picked For column on Gloves/Sleeves -> auto-resolve employee, format date stamp,
+            // switch row to Ready For Delivery / Packed For Delivery / Cody's Truck, and sync to Swaps & Trip Planner
+            if (isPickedForEdit && newVal && !/\breclaim\b/i.test(newVal)) {
+              const isoMatch = newVal.match(/(\d{4}-\d{2}-\d{2})/);
+              let parsedDateIso = isoMatch ? isoMatch[1] : '';
+              if (!parsedDateIso) {
+                const usMatch = newVal.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+                if (usMatch) {
+                  let y = parseInt(usMatch[3], 10);
+                  if (y < 100) y += 2000;
+                  parsedDateIso = `${y}-${String(parseInt(usMatch[1], 10)).padStart(2, '0')}-${String(parseInt(usMatch[2], 10)).padStart(2, '0')}`;
+                }
+              }
+              const empInfo = resolvePackedEmployee(newVal);
+              if (empInfo) {
+                const ok = await applyPackedForDeliveryStage({ empInfo, pickDateIso: parsedDateIso });
+                if (!ok) {
+                  targetCell.textContent = initialVal || '';
+                  return;
+                }
+                flashSuccess();
+                return;
+              }
             }
 
             // Lost / Missing
@@ -18240,6 +18401,122 @@ class SheetNavigator {
     });
   }
 
+  promptPackForDeliveryEmployee(itemIdentifier, sheetKey = 'gloves', defaultEmp = '') {
+    return new Promise((resolve) => {
+      const modal = document.getElementById('pack-for-delivery-modal');
+      const today = new Date();
+      const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      const itemLabel = sheetKey === 'sleeves' ? 'Rubber Sleeve' : 'Rubber Glove';
+
+      if (!modal) {
+        const entered = prompt(`Pack ${itemLabel} #${itemIdentifier || ''} for delivery.\nEnter Employee Name (leave blank for truck only):`, defaultEmp || '');
+        if (entered === null) return resolve(null);
+        const trimmed = entered.trim();
+        return resolve({ empName: trimmed, dateIso: todayIso, skipEmployee: !trimmed });
+      }
+
+      const titleEl = document.getElementById('pack-delivery-modal-title');
+      if (titleEl) {
+        titleEl.textContent = itemIdentifier ? `Pack ${itemLabel} #${itemIdentifier} For Delivery` : `Pack ${itemLabel} For Delivery`;
+      }
+      const subEl = document.getElementById('pack-delivery-subtitle');
+      if (subEl) {
+        subEl.textContent = `Who is ${itemLabel} #${itemIdentifier || ''} packed for?`;
+      }
+
+      const empInput = document.getElementById('pack-delivery-emp-input');
+      const datalist = document.getElementById('pack-delivery-employees-datalist');
+      const datePicker = document.getElementById('pack-delivery-date-picker');
+      const closeBtn = document.getElementById('pack-delivery-modal-close');
+      const cancelBtn = document.getElementById('pack-delivery-modal-cancel');
+      const skipBtn = document.getElementById('pack-delivery-modal-skip');
+      const confirmBtn = document.getElementById('pack-delivery-modal-confirm');
+
+      if (datalist) {
+        const empTable = this.db ? this.db.getTable('employees') : null;
+        const rows = (empTable && Array.isArray(empTable.rows)) ? empTable.rows : [];
+        const options = [];
+        const seen = new Set();
+        rows.forEach(e => {
+          const name = String(e['Employee Name'] || e['Name'] || Object.values(e)[0] || '').trim();
+          const loc = String(e['Location'] || '').trim();
+          if (!name || loc.toLowerCase().includes('previous')) return;
+          const nLower = name.toLowerCase();
+          if (seen.has(nLower)) return;
+          seen.add(nLower);
+          const alt = String(e['Alternate Names'] || '').trim();
+          const cls = String(e['Job Classification'] || e['Classification'] || '').trim();
+          const labelParts = [cls, loc, alt ? `aka ${alt}` : ''].filter(Boolean);
+          options.push(`<option value="${this.escapeHtml(name)}">${this.escapeHtml(labelParts.join(' • '))}</option>`);
+        });
+        datalist.innerHTML = options.join('');
+      }
+
+      if (empInput) empInput.value = defaultEmp || '';
+      if (datePicker) datePicker.value = todayIso;
+
+      const cleanup = () => {
+        modal.classList.remove('active');
+        modal.style.display = 'none';
+        document.removeEventListener('keydown', handleKey);
+        if (empInput) empInput.onkeydown = null;
+        modal.onclick = null;
+      };
+
+      const handleCancel = () => {
+        cleanup();
+        resolve(null);
+      };
+
+      const handleSkip = () => {
+        const chosenDate = (datePicker && datePicker.value) ? datePicker.value : todayIso;
+        cleanup();
+        resolve({ empName: '', dateIso: chosenDate, skipEmployee: true });
+      };
+
+      const handleConfirm = () => {
+        const empVal = empInput ? empInput.value.trim() : '';
+        if (!empVal) {
+          alert('Please enter or select an employee name, or click "Truck Only" to stage without an employee.');
+          if (empInput) empInput.focus();
+          return;
+        }
+        const chosenDate = (datePicker && datePicker.value) ? datePicker.value : todayIso;
+        cleanup();
+        resolve({ empName: empVal, dateIso: chosenDate, skipEmployee: false });
+      };
+
+      const handleKey = (e) => {
+        if (e.key === 'Escape') handleCancel();
+      };
+
+      if (empInput) {
+        empInput.onkeydown = (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            handleConfirm();
+          }
+        };
+      }
+
+      modal.onclick = (e) => {
+        if (e.target === modal) handleCancel();
+      };
+      if (closeBtn) closeBtn.onclick = handleCancel;
+      if (cancelBtn) cancelBtn.onclick = handleCancel;
+      if (skipBtn) skipBtn.onclick = handleSkip;
+      if (confirmBtn) confirmBtn.onclick = handleConfirm;
+      document.addEventListener('keydown', handleKey);
+
+      modal.classList.add('active');
+      modal.style.display = 'flex';
+      if (empInput) {
+        empInput.focus();
+        empInput.select();
+      }
+    });
+  }
+
   promptAssignItemDetails(itemIdentifier, employeeName, defaultLocation = 'Helena') {
     return new Promise((resolve) => {
       const modal = document.getElementById('assign-item-modal');
@@ -18944,6 +19221,10 @@ class SheetNavigator {
         results = statusOptions.filter(o => o.name.toLowerCase().includes(qClean) || o.subText.toLowerCase().includes(qClean));
         if (results.length === 0) results = statusOptions;
       }
+    } else if ((this.currentSheetKey === 'gloves' || this.currentSheetKey === 'sleeves') && /^picked\s*for$/i.test(h)) {
+      if (!window.employeeResolver) return;
+      const empQuery = String(query || '').replace(/\s+picked\s+on\s+.*$/i, '').trim();
+      results = window.employeeResolver.search(empQuery, 10).filter(r => !r.isStatus);
     } else {
       if (!window.employeeResolver) return;
       results = window.employeeResolver.search(query, 10);
