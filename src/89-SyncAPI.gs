@@ -4523,17 +4523,52 @@ function executeSyncApiRecalculateCompliance(options) {
     saveFloatingHolidayAssignments(floatingAssignOpt);
   }
   var targetWeek = options.targetWeek || 'both';
+  var mode = String(options.mode || '').trim();
+  var weekBatch = options.weekBatch || null;
+  if (typeof weekBatch === 'string') {
+    try {
+      weekBatch = JSON.parse(weekBatch);
+    } catch (eBatchParse) {
+      weekBatch = null;
+    }
+  }
   var ss = typeof getActiveSpreadsheetSafe === 'function' ? getActiveSpreadsheetSafe() : SpreadsheetApp.getActiveSpreadsheet();
   var tz = (ss && ss.getSpreadsheetTimeZone()) || Session.getScriptTimeZone() || 'America/Denver';
+
+  // MODE 1: Return all unique logged compliance weeks (sorted newest-first) for batched full-history recalculation
+  if (mode === 'listWeeks') {
+    try {
+      if (typeof clearComplianceConfigCache === 'function') clearComplianceConfigCache();
+      if (typeof cleanUpHeaderRowsInSafetyCompliance === 'function') cleanUpHeaderRowsInSafetyCompliance();
+      var uniqueWeeksMap = (typeof getUniqueWeeksToProcess === 'function') ? getUniqueWeeksToProcess(ss, tz) : {};
+      var allWeekKeys = Object.keys(uniqueWeeksMap).sort().reverse();
+      return {
+        status: 'ok',
+        success: true,
+        weeks: allWeekKeys,
+        totalWeeks: allWeekKeys.length
+      };
+    } catch (listErr) {
+      Logger.log('executeSyncApiRecalculateCompliance listWeeks error: ' + listErr);
+      return {
+        status: 'error',
+        success: false,
+        error: listErr.toString(),
+        weeks: []
+      };
+    }
+  }
+
   var today = new Date();
   var currentWeek = getWeekBoundaries(today);
   var previousWeek = getWeekBoundaries(new Date(currentWeek.weekStart.getTime() - 7 * 24 * 60 * 60 * 1000));
   var results = { success: true, weeksProcessed: 0, compliant: 0, missing: 0, targetWeek: targetWeek };
 
-  var prevData = null;
-  var currData = null;
+  var calculatedWeeks = [];
 
   try {
+    if (typeof clearComplianceConfigCache === 'function') clearComplianceConfigCache();
+
     // Pre-fetch log sheets ONCE to share across calculations
     var jhaSheet = typeof getJHALogSheet === 'function' ? getJHALogSheet() : ss.getSheetByName('JHA Log');
     var cachedJhaData = (jhaSheet && jhaSheet.getLastRow() > 1) ? jhaSheet.getDataRange().getValues() : null;
@@ -4544,53 +4579,94 @@ function executeSyncApiRecalculateCompliance(options) {
     var monthlySheet = typeof getMonthlyChecklistLogSheet === 'function' ? getMonthlyChecklistLogSheet() : ss.getSheetByName('Monthly Checklist Log');
     var cachedMonthlyData = (monthlySheet && monthlySheet.getLastRow() > 1) ? monthlySheet.getDataRange().getValues() : null;
 
+    var scSheet = ss.getSheetByName(typeof SAFETY_COMPLIANCE_SHEET_NAME !== 'undefined' ? SAFETY_COMPLIANCE_SHEET_NAME : 'Safety Compliance');
+    if (!scSheet && typeof setupSafetyComplianceSheet === 'function') {
+      scSheet = setupSafetyComplianceSheet();
+    }
+    var inMemorySheetData = (scSheet && scSheet.getLastRow() >= 1) ? scSheet.getDataRange().getValues() : [[
+      "Week Start", "Job Number", "Foreman",
+      "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+      "Weekly Meeting", "Monthly Checklist", "Status", "Updated"
+    ]];
+
     var commonOptions = {
       ignoreResolved: true,
       isWebApi: true,
       cachedJhaData: cachedJhaData,
       cachedWeeklyData: cachedWeeklyData,
-      cachedMonthlyData: cachedMonthlyData
+      cachedMonthlyData: cachedMonthlyData,
+      cachedComplianceData: inMemorySheetData,
+      inMemorySheetData: inMemorySheetData,
+      deferWrite: true
     };
 
     if (typeof calculateComplianceFromLogs === 'function' && typeof updateComplianceSheetFromLogs === 'function') {
-      // 1. Calculate previous week if requested
-      if (targetWeek === 'previous' || targetWeek === 'both' || targetWeek === 'all') {
-        prevData = calculateComplianceFromLogs(previousWeek.weekStart, commonOptions);
-        if (prevData) {
-          updateComplianceSheetFromLogs(prevData, commonOptions);
-          SpreadsheetApp.flush();
-          results.weeksProcessed++;
-          results.compliant += prevData.compliantCount || 0;
-          results.missing += prevData.missingCount || 0;
-        }
-      }
+      // MODE 2: Batched full-history recalculation for an explicit array of yyyy-MM-dd week keys
+      if (Array.isArray(weekBatch) && weekBatch.length > 0) {
+        results.targetWeek = 'batch';
+        for (var bi = 0; bi < weekBatch.length; bi++) {
+          var wkKey = String(weekBatch[bi] || '').trim();
+          if (!wkKey) continue;
+          var wkStartDate = (typeof parseDateNoon === 'function') ? parseDateNoon(wkKey) : new Date(wkKey + 'T12:00:00');
+          if (!wkStartDate || isNaN(wkStartDate.getTime())) continue;
 
-      // 2. Calculate current week if requested (default)
-      if (targetWeek === 'current' || targetWeek === 'both' || targetWeek === 'all') {
-        currData = calculateComplianceFromLogs(currentWeek.weekStart, commonOptions);
-        if (currData) {
-          updateComplianceSheetFromLogs(currData, commonOptions);
-          SpreadsheetApp.flush();
-          results.weeksProcessed++;
-          results.compliant += currData.compliantCount || 0;
-          results.missing += currData.missingCount || 0;
-        }
-      }
-
-      // 3. Custom specific week date if provided
-      if (targetWeek !== 'current' && targetWeek !== 'previous' && targetWeek !== 'both' && targetWeek !== 'all') {
-        var parsedCustom = new Date(targetWeek);
-        if (!isNaN(parsedCustom.getTime())) {
-          var customWeek = getWeekBoundaries(parsedCustom);
-          var customData = calculateComplianceFromLogs(customWeek.weekStart, commonOptions);
-          if (customData) {
-            updateComplianceSheetFromLogs(customData, commonOptions);
+          var wkData = calculateComplianceFromLogs(wkStartDate, commonOptions);
+          if (wkData) {
+            updateComplianceSheetFromLogs(wkData, commonOptions);
+            calculatedWeeks.push(wkData);
             results.weeksProcessed++;
-            results.compliant += customData.compliantCount || 0;
-            results.missing += customData.missingCount || 0;
-            currData = customData;
+            results.compliant += wkData.compliantCount || 0;
+            results.missing += wkData.missingCount || 0;
           }
         }
+      } else {
+        // MODE 3: Standard recalculation (previous, current, both, or custom date)
+        if (targetWeek === 'previous' || targetWeek === 'both' || targetWeek === 'all') {
+          var prevData = calculateComplianceFromLogs(previousWeek.weekStart, commonOptions);
+          if (prevData) {
+            updateComplianceSheetFromLogs(prevData, commonOptions);
+            calculatedWeeks.push(prevData);
+            results.weeksProcessed++;
+            results.compliant += prevData.compliantCount || 0;
+            results.missing += prevData.missingCount || 0;
+          }
+        }
+
+        if (targetWeek === 'current' || targetWeek === 'both' || targetWeek === 'all') {
+          var currData = calculateComplianceFromLogs(currentWeek.weekStart, commonOptions);
+          if (currData) {
+            updateComplianceSheetFromLogs(currData, commonOptions);
+            calculatedWeeks.push(currData);
+            results.weeksProcessed++;
+            results.compliant += currData.compliantCount || 0;
+            results.missing += currData.missingCount || 0;
+          }
+        }
+
+        if (targetWeek !== 'current' && targetWeek !== 'previous' && targetWeek !== 'both' && targetWeek !== 'all') {
+          var parsedCustom = new Date(targetWeek);
+          if (!isNaN(parsedCustom.getTime())) {
+            var customWeek = getWeekBoundaries(parsedCustom);
+            var customData = calculateComplianceFromLogs(customWeek.weekStart, commonOptions);
+            if (customData) {
+              updateComplianceSheetFromLogs(customData, commonOptions);
+              calculatedWeeks.push(customData);
+              results.weeksProcessed++;
+              results.compliant += customData.compliantCount || 0;
+              results.missing += customData.missingCount || 0;
+            }
+          }
+        }
+      }
+
+      // Write all modified rows back to Safety Compliance sheet in ONE single batch RPC
+      if (calculatedWeeks.length > 0 && scSheet && inMemorySheetData.length > 0) {
+        var oldRowCount = scSheet.getLastRow();
+        scSheet.getRange(1, 1, inMemorySheetData.length, 14).setValues(inMemorySheetData);
+        if (oldRowCount > inMemorySheetData.length) {
+          scSheet.getRange(inMemorySheetData.length + 1, 1, oldRowCount - inMemorySheetData.length, 14).clearContent();
+        }
+        SpreadsheetApp.flush();
       }
     }
   } catch (err) {
@@ -4599,7 +4675,7 @@ function executeSyncApiRecalculateCompliance(options) {
     results.error = err.toString();
   }
 
-  // Collect lean updatedRows (~6-12KB) to return immediately to the desktop app.
+  // Collect lean updatedRows to return immediately to the desktop app.
   var updatedRows = [];
   function addComplianceWeekToUpdatedRows(complianceData) {
     if (!complianceData || !complianceData.crews) return;
@@ -4635,22 +4711,38 @@ function executeSyncApiRecalculateCompliance(options) {
     }
   }
 
-  if (prevData) addComplianceWeekToUpdatedRows(prevData);
-  if (currData) addComplianceWeekToUpdatedRows(currData);
+  for (var cwIdx = 0; cwIdx < calculatedWeeks.length; cwIdx++) {
+    addComplianceWeekToUpdatedRows(calculatedWeeks[cwIdx]);
+  }
 
-  // Patch the Google Drive JSON snapshot with any newly processed Gmail safety logs & compliance matrix
-  try {
-    if (typeof patchSyncSnapshotInDrive === 'function') {
-      patchSyncSnapshotInDrive({
-        'JHA Log': true,
-        'Weekly Safety Log': true,
-        'Monthly Checklist Log': true,
-        'Incident Reports': true,
-        'Safety Compliance': true
-      }, false);
+  // Only patch the Drive snapshot and schedule async post-processing on single calls or final batch
+  var isIntermediateBatch = Array.isArray(weekBatch) && options.isFinalBatch === false;
+  if (!isIntermediateBatch) {
+    try {
+      if (typeof patchSyncSnapshotInDrive === 'function') {
+        patchSyncSnapshotInDrive({
+          'JHA Log': true,
+          'Weekly Safety Log': true,
+          'Monthly Checklist Log': true,
+          'Incident Reports': true,
+          'Safety Compliance': true
+        }, false);
+      }
+    } catch (ePatchLogs) {
+      Logger.log('executeSyncApiRecalculateCompliance patchSyncSnapshotInDrive warning: ' + ePatchLogs);
     }
-  } catch (ePatchLogs) {
-    Logger.log('executeSyncApiRecalculateCompliance patchSyncSnapshotInDrive warning: ' + ePatchLogs);
+
+    // For final batch of all-weeks recalc, also trigger background formatting + tooltip refresh
+    if (Array.isArray(weekBatch) && options.isFinalBatch === true) {
+      try {
+        ScriptApp.newTrigger('executeAsyncRecalculateCompliancePostProcessing')
+          .timeBased()
+          .after(1500)
+          .create();
+      } catch (ePostTrig) {
+        Logger.log('executeSyncApiRecalculateCompliance post-processing trigger warning: ' + ePostTrig);
+      }
+    }
   }
 
   return {
@@ -4659,7 +4751,7 @@ function executeSyncApiRecalculateCompliance(options) {
     error: results.error || null,
     result: results,
     updatedRows: updatedRows,
-    recentLogs: (typeof getRecentSafetyLogs === 'function') ? getRecentSafetyLogs(100) : [],
+    recentLogs: (!isIntermediateBatch && typeof getRecentSafetyLogs === 'function') ? getRecentSafetyLogs(100) : [],
     snapshot: null
   };
 }

@@ -2333,13 +2333,21 @@ class SheetNavigator {
         v.includes('🏖️') || v.toLowerCase().includes('holiday') || v.toLowerCase().includes('vet')
       );
 
+      let sharedFromJob = null;
       if (v === '✅' || v === '✅L' || v.startsWith('✅')) {
         const isLate = v.includes('L');
+        if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+          const creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, dayKey, weekVal, foreman);
+          if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+            sharedFromJob = creditSrc.sharedFromJob;
+          }
+        }
         pillClass = isLate ? 'pill-late' : 'pill-ok';
         icon = isLate ? '✓<span style="font-size: 8px; font-weight: 800; color: #f59e0b;">L</span>' : '✓';
+        const sharedSuffix = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
         title = isAssignedHoliday
-          ? `${dayKey}: Submitted JHA on Holiday (${activeHol ? activeHol.name : 'Holiday'}) · Click to view PDF document`
-          : `${dayKey}: Submitted on time · Click to view PDF document`;
+          ? `${dayKey}: Submitted JHA on Holiday (${activeHol ? activeHol.name : 'Holiday'})${sharedSuffix} · Click to view PDF document`
+          : `${dayKey}: ${isLate ? 'Submitted late' : 'Submitted on time'}${sharedSuffix} · Click to view PDF document`;
         canClickPdf = true;
       } else if (isAssignedHoliday) {
         isHolidayPill = true;
@@ -2390,17 +2398,31 @@ class SheetNavigator {
       let canClickPdf = false;
 
       let chkCount = 0;
+      let sharedFromJob = null;
       if (colKey === 'Monthly Checklist' && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getMonthlyChecklistsForCrew === 'function') {
         const checklists = window.safetyComplianceEngine.getMonthlyChecklistsForCrew(jobNum, weekVal, foreman);
         chkCount = checklists.length;
+        if (checklists.length > 0 && checklists[0]._sharedFromJob && checklists[0]._sharedFromJob !== jobNum) {
+          sharedFromJob = checklists[0]._sharedFromJob;
+        }
+      } else if ((v === '✅' || v === '✅L' || v.startsWith('✅')) && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+        const creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, colKey, weekVal, foreman);
+        if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+          sharedFromJob = creditSrc.sharedFromJob;
+        }
       }
 
       if (v === '✅' || v === '✅L' || v.startsWith('✅')) {
-        badgeStyle = 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); cursor: pointer;';
-        if (colKey === 'Monthly Checklist' && chkCount > 0) {
+        const isLate = v.includes('L');
+        badgeStyle = isLate
+          ? 'background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); cursor: pointer;'
+          : 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); cursor: pointer;';
+        if (sharedFromJob) {
+          icon = `✅${isLate ? 'L' : ''} via ${this.escapeHtml(sharedFromJob)}`;
+        } else if (colKey === 'Monthly Checklist' && chkCount > 0) {
           icon = `✅ Received (${chkCount})`;
         } else {
-          icon = '✅ Received';
+          icon = isLate ? '✅L Late' : '✅ Received';
         }
         canClickPdf = true;
       } else if (v.toUpperCase() === 'DNW' || v.toUpperCase() === '❌W' || v.includes('❌W')) {
@@ -2417,9 +2439,11 @@ class SheetNavigator {
         icon = 'N/A (Skipped)';
       }
 
+      const sharedTooltipSuffix = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
+
       return `
         <div style="flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; gap: 4px; ${badgeStyle}"
-             title="${titleLabel}: ${icon}${canClickPdf ? ' (Click to view PDF)' : ''}"
+             title="${titleLabel}: ${icon}${sharedTooltipSuffix}${canClickPdf ? ' (Click to view PDF)' : ''}"
              ${canClickPdf ? `onclick="if(window.safetyComplianceEngine){window.safetyComplianceEngine.openPdfForComplianceCell('${this.escapeJs(jobNum)}', '${this.escapeJs(colKey)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foreman)}');}"` : ''}>
           <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${titleLabel}</span>
           <span style="font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px;">${icon}</span>
@@ -15004,14 +15028,24 @@ class SheetNavigator {
           if (vStr === '✅' || vStr === '✅L' || vStr.startsWith('✅')) {
             const isLate = vStr.includes('L');
             let countLabel = '';
+            let sharedFromJob = null;
             if (h === 'Monthly Checklist' && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getMonthlyChecklistsForCrew === 'function') {
               const chks = window.safetyComplianceEngine.getMonthlyChecklistsForCrew(jobVal, weekVal, foremanVal);
               if (chks.length > 0) {
                 countLabel = ` (${chks.length})`;
+                if (chks[0]._sharedFromJob && chks[0]._sharedFromJob !== jobVal) {
+                  sharedFromJob = chks[0]._sharedFromJob;
+                }
+              }
+            } else if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+              const creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobVal, h, weekVal, foremanVal);
+              if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+                sharedFromJob = creditSrc.sharedFromJob;
               }
             }
 
-            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; cursor: pointer;" title="${isLate ? 'Completed Late (Received after deadline)' : 'Submitted on time'}${countLabel ? ` · ${countLabel.trim()} checklists turned in` : ''} · Click to view PDF document" onclick="event.stopPropagation(); if (window.safetyComplianceEngine) window.safetyComplianceEngine.openPdfForComplianceCell('${this.escapeJs(jobVal)}', '${this.escapeJs(h)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foremanVal)}');">✅${isLate ? '<span style="font-size: 9.5px; font-weight: 800; color: #f59e0b;">L</span>' : ''}${countLabel ? `<span style="font-size: 11px; font-weight: 700; color: #34d399; margin-left: 2px;">${this.escapeHtml(countLabel)}</span>` : ''}</span>`;
+            const sharedHint = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
+            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; cursor: pointer;" title="${isLate ? 'Completed Late (Received after deadline)' : 'Submitted on time'}${countLabel ? ` · ${countLabel.trim()} checklists turned in` : ''}${sharedHint} · Click to view PDF document" onclick="event.stopPropagation(); if (window.safetyComplianceEngine) window.safetyComplianceEngine.openPdfForComplianceCell('${this.escapeJs(jobVal)}', '${this.escapeJs(h)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foremanVal)}');">✅${isLate ? '<span style="font-size: 9.5px; font-weight: 800; color: #f59e0b;">L</span>' : ''}${countLabel ? `<span style="font-size: 11px; font-weight: 700; color: #34d399; margin-left: 2px;">${this.escapeHtml(countLabel)}</span>` : ''}</span>`;
           } else if (isAssignedHoliday) {
             const holName = (activeHol && activeHol.name) || vStr.replace(/^🏖️\s*/, '').trim() || "Veteran's Day";
             customCellHtml = `<span class="badge" style="background: rgba(59, 130, 246, 0.18); color: #93c5fd; border: 1px solid rgba(99, 102, 241, 0.45); font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;" ${activeHol ? `onclick="window.sheetNavigator.openFloatingHolidayModal('${this.escapeJs(activeHol.dateKey)}', '${this.escapeJs(jobVal)}');"` : ''} title="🏖️ Holiday: ${this.escapeHtml(holName)} (Assigned Day Off for this crew)">🏖️ ${this.escapeHtml(holName)}</span>`;

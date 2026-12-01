@@ -1703,9 +1703,10 @@ class SafetyEmailsEngine {
   }
 
   /**
-   * Recalculates Safety Compliance matrix without re-scanning Gmail.
+   * Opens a quick scope chooser modal for recalculating Safety Compliance
+   * (Recent 2 Weeks vs All Logged Weeks), or runs directly when skipConfirm is true.
    */
-  async runRecalculateCompliance(floatingAssignments = null, skipConfirm = false) {
+  async runRecalculateCompliance(floatingAssignments = null, skipConfirm = false, options = {}) {
     if (this.isProcessing) return;
 
     const syncUrl = window.syncEngine ? window.syncEngine.getSyncUrl() : '';
@@ -1714,45 +1715,22 @@ class SafetyEmailsEngine {
       return;
     }
 
-    if (!skipConfirm) {
-      const confirmRecalc = confirm('Recalculate Safety Compliance matrix now?\n\nThis will evaluate all logged JHAs, weekly safety meetings, and monthly checklists for current and previous weeks and refresh your desktop view.');
-      if (!confirmRecalc) return;
+    const explicitScope = options && options.scope ? String(options.scope) : '';
+    if (!skipConfirm && !explicitScope) {
+      this.openRecalculateScopeModal(floatingAssignments);
+      return;
+    }
+
+    if (explicitScope === 'all') {
+      await this.runRecalculateAllLoggedWeeks(floatingAssignments);
+      return;
     }
 
     this.isProcessing = true;
     window.syncEngine.updateStatusUI('syncing', 'Recalculating Compliance...');
 
     try {
-      // Flush any unpushed local edits on Safety Log / Job Tracking sheets first so
-      // Apps Script recalculates against the user's edited Credited To / schedule values.
-      if (window.localDB && typeof window.localDB.getOutbox === 'function') {
-        const SAFETY_INPUT_SHEETS = new Set(['JHA Log', 'Weekly Safety Log', 'Monthly Checklist Log', 'Job Tracking']);
-        const fullOutbox = window.localDB.getOutbox() || [];
-        const pendingLogMuts = fullOutbox.filter(m => m && SAFETY_INPUT_SHEETS.has(m.sheetName));
-        if (pendingLogMuts.length > 0) {
-          window.syncEngine.updateStatusUI('syncing', `Syncing ${pendingLogMuts.length} log edit(s) before recalculating...`);
-          const pushRes = await window.syncEngine.executeNetworkRequest(syncUrl, 'POST', {
-            action: 'applyMutations',
-            mutations: pendingLogMuts,
-            detectConflicts: false,
-            force: true,
-            skipPostProcessing: true,
-            returnSnapshot: false
-          }, 60000);
-          if (!pushRes || (pushRes.success !== true && pushRes.status !== 'ok')) {
-            throw new Error((pushRes && (pushRes.error || pushRes.message)) || 'Failed to sync pending safety log edits before recalculation.');
-          }
-          const flushedSet = new Set(pendingLogMuts);
-          const remaining = (window.localDB.getOutbox() || []).filter(m => !flushedSet.has(m));
-          if (typeof window.localDB.saveOutbox === 'function') {
-            await window.localDB.saveOutbox(remaining);
-          }
-          if (typeof window.syncEngine.renderOutboxBadge === 'function') {
-            window.syncEngine.renderOutboxBadge();
-          }
-          window.syncEngine.updateStatusUI('syncing', 'Recalculating Compliance...');
-        }
-      }
+      await this._flushPendingSafetyInputMutations(syncUrl);
 
       const payload = {
         action: 'recalculateCompliance',
@@ -1794,6 +1772,7 @@ class SafetyEmailsEngine {
       const recentLogs = response.recentLogs || (response.result && response.result.recentLogs);
       if (recentLogs && recentLogs.length > 0) {
         this.mergeSafetyLogs(recentLogs);
+        this.currentLogs = this.extractLogsFromLocalDB();
       }
 
       if (window.sheetNavigator) {
@@ -1801,11 +1780,239 @@ class SafetyEmailsEngine {
       }
 
       window.syncEngine.updateStatusUI('synced', `Compliance recalculated (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
-      alert('✅ Safety Compliance matrix recalculated successfully! View has been updated.');
+      if (!skipConfirm) {
+        alert('✅ Safety Compliance matrix recalculated successfully! View has been updated.');
+      }
     } catch (err) {
       console.error('runRecalculateCompliance error:', err);
       window.syncEngine.updateStatusUI('error', 'Recalculation failed');
       alert(`❌ Failed to recalculate compliance:\n\n${err.message}`);
+    } finally {
+      this.isProcessing = false;
+    }
+  }
+
+  /**
+   * Flushes any unpushed local edits on safety log / Job Tracking tables before cloud recalculation.
+   */
+  async _flushPendingSafetyInputMutations(syncUrl) {
+    if (!window.localDB || typeof window.localDB.getOutbox !== 'function') return;
+    const SAFETY_INPUT_SHEETS = new Set(['JHA Log', 'Weekly Safety Log', 'Monthly Checklist Log', 'Job Tracking']);
+    const fullOutbox = window.localDB.getOutbox() || [];
+    const pendingLogMuts = fullOutbox.filter(m => m && SAFETY_INPUT_SHEETS.has(m.sheetName));
+    if (pendingLogMuts.length === 0) return;
+
+    window.syncEngine.updateStatusUI('syncing', `Syncing ${pendingLogMuts.length} log edit(s) before recalculating...`);
+    const pushRes = await window.syncEngine.executeNetworkRequest(syncUrl, 'POST', {
+      action: 'applyMutations',
+      mutations: pendingLogMuts,
+      detectConflicts: false,
+      force: true,
+      skipPostProcessing: true,
+      returnSnapshot: false
+    }, 60000);
+    if (!pushRes || (pushRes.success !== true && pushRes.status !== 'ok')) {
+      throw new Error((pushRes && (pushRes.error || pushRes.message)) || 'Failed to sync pending safety log edits before recalculation.');
+    }
+    const flushedSet = new Set(pendingLogMuts);
+    const remaining = (window.localDB.getOutbox() || []).filter(m => !flushedSet.has(m));
+    if (typeof window.localDB.saveOutbox === 'function') {
+      await window.localDB.saveOutbox(remaining);
+    }
+    if (typeof window.syncEngine.renderOutboxBadge === 'function') {
+      window.syncEngine.renderOutboxBadge();
+    }
+    window.syncEngine.updateStatusUI('syncing', 'Recalculating Compliance...');
+  }
+
+  /**
+   * Opens a clean chooser dialog allowing the user to recalculate Recent Weeks or All Logged Weeks.
+   */
+  openRecalculateScopeModal(floatingAssignments = null) {
+    const existing = document.getElementById('recalc-compliance-scope-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'recalc-compliance-scope-modal';
+    modal.className = 'modal-overlay';
+    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 99990; display: flex; align-items: center; justify-content: center; padding: 16px;';
+
+    modal.innerHTML = `
+      <div style="background: var(--bg-secondary, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 10px; max-width: 480px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,0.5); overflow: hidden;">
+        <div style="padding: 14px 18px; border-bottom: 1px solid var(--border-color, #334155); display: flex; align-items: center; justify-content: space-between;">
+          <div style="font-size: 14.5px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px;">
+            <span>🔄</span> Recalculate Safety Compliance
+          </div>
+          <button class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px;" onclick="document.getElementById('recalc-compliance-scope-modal')?.remove()">✕</button>
+        </div>
+        <div id="recalc-scope-modal-body" style="padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;">
+          <div style="font-size: 12.5px; color: var(--text-secondary, #cbd5e1); line-height: 1.45;">
+            Choose how much history to recalculate from your JHA, Weekly Safety Meeting, and Monthly Checklist logs (includes multi-job crew cross-crediting):
+          </div>
+          <button id="btn-recalc-scope-recent" class="btn btn-primary" style="text-align: left; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); border: none; border-radius: 8px; cursor: pointer;">
+            <span style="font-size: 13px; font-weight: 800; color: #ffffff;">⚡ Recent Weeks (Current & Previous)</span>
+            <span style="font-size: 11px; color: #dbeafe; font-weight: 500;">Fast (~5 seconds) — best for day-to-day updates</span>
+          </button>
+          <button id="btn-recalc-scope-all" class="btn btn-secondary" style="text-align: left; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 8px; cursor: pointer;">
+            <span style="font-size: 13px; font-weight: 800; color: #6ee7b7;">🗓️ All Logged Weeks (Full History)</span>
+            <span style="font-size: 11px; color: #cbd5e1; font-weight: 500;">Batched recalculation across every logged week — applies multi-job rules retroactively</span>
+          </button>
+        </div>
+        <div id="recalc-scope-modal-footer" style="padding: 10px 18px; border-top: 1px solid var(--border-color, #334155); display: flex; justify-content: flex-end; gap: 8px;">
+          <button class="btn btn-secondary" onclick="document.getElementById('recalc-compliance-scope-modal')?.remove()">Cancel</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    document.getElementById('btn-recalc-scope-recent')?.addEventListener('click', () => {
+      modal.remove();
+      this.runRecalculateCompliance(floatingAssignments, false, { scope: 'both' });
+    });
+    document.getElementById('btn-recalc-scope-all')?.addEventListener('click', () => {
+      this.runRecalculateAllLoggedWeeks(floatingAssignments, modal);
+    });
+  }
+
+  /**
+   * Recalculates ALL logged compliance weeks in timeout-safe batches of 8 weeks,
+   * showing live progress and merging every updated week back into localDB.
+   */
+  async runRecalculateAllLoggedWeeks(floatingAssignments = null, existingModal = null) {
+    if (this.isProcessing) return;
+
+    const syncUrl = window.syncEngine ? window.syncEngine.getSyncUrl() : '';
+    if (!syncUrl) {
+      alert('⚠️ Please configure your Google Apps Script Web App sync URL first in Settings.');
+      return;
+    }
+
+    this.isProcessing = true;
+    const modal = existingModal || document.getElementById('recalc-compliance-scope-modal');
+    const renderProgress = (pct, title, detail) => {
+      window.syncEngine.updateStatusUI('syncing', title);
+      if (modal) {
+        const body = modal.querySelector('#recalc-scope-modal-body');
+        const footer = modal.querySelector('#recalc-scope-modal-footer');
+        if (body) {
+          body.innerHTML = `
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <div style="font-size: 13px; font-weight: 700; color: #f8fafc;">${this.escapeHtml(title)}</div>
+              <div style="width: 100%; height: 10px; background: rgba(15, 23, 42, 0.7); border-radius: 999px; overflow: hidden; border: 1px solid var(--border-color, #334155);">
+                <div style="width: ${Math.max(2, Math.min(100, pct))}%; height: 100%; background: linear-gradient(90deg, #10b981, #34d399); transition: width 0.25s ease;"></div>
+              </div>
+              <div style="font-size: 11.5px; color: var(--text-secondary, #94a3b8);">${this.escapeHtml(detail)}</div>
+            </div>
+          `;
+        }
+        if (footer) {
+          footer.innerHTML = `<span style="font-size: 11px; color: #94a3b8;">Please keep the app open while batches finish...</span>`;
+        }
+      }
+    };
+
+    try {
+      renderProgress(5, 'Syncing pending local edits...', 'Flushing any local safety log or Job Tracking changes before recalculating.');
+      await this._flushPendingSafetyInputMutations(syncUrl);
+
+      renderProgress(10, 'Discovering all logged weeks...', 'Scanning Safety Compliance and safety logs in Google Sheets...');
+      const listRes = await window.syncEngine.executeNetworkRequest(syncUrl, 'POST', {
+        action: 'recalculateCompliance',
+        mode: 'listWeeks'
+      }, 60000);
+
+      if (!listRes || !listRes.success || !Array.isArray(listRes.weeks)) {
+        throw new Error((listRes && (listRes.error || listRes.message)) || 'Failed to retrieve logged weeks list.');
+      }
+
+      const allWeeks = listRes.weeks;
+      if (allWeeks.length === 0) {
+        if (modal) modal.remove();
+        window.syncEngine.updateStatusUI('synced', 'No weeks found to recalculate');
+        alert('ℹ️ No logged compliance weeks were found to recalculate.');
+        return;
+      }
+
+      const floatingArg = floatingAssignments ||
+        (window.sheetNavigator && typeof window.sheetNavigator.getFloatingHolidayAssignments === 'function'
+          ? window.sheetNavigator.getFloatingHolidayAssignments()
+          : null);
+
+      const BATCH_SIZE = 4;
+      const totalBatches = Math.ceil(allWeeks.length / BATCH_SIZE);
+      let totalWeeksProcessed = 0;
+      let totalRowsUpdated = 0;
+      let newestWeekReturned = null;
+
+      for (let b = 0; b < totalBatches; b++) {
+        const startIdx = b * BATCH_SIZE;
+        const batchWeeks = allWeeks.slice(startIdx, startIdx + BATCH_SIZE);
+        const isFinalBatch = (b === totalBatches - 1);
+        const pct = Math.round(12 + ((b / totalBatches) * 84));
+        renderProgress(
+          pct,
+          `Recalculating batch ${b + 1} of ${totalBatches}...`,
+          `Processing weeks ${startIdx + 1}–${startIdx + batchWeeks.length} of ${allWeeks.length} (${batchWeeks[0]} to ${batchWeeks[batchWeeks.length - 1]})`
+        );
+
+        const batchPayload = {
+          action: 'recalculateCompliance',
+          weekBatch: batchWeeks,
+          isFinalBatch: isFinalBatch
+        };
+        if (floatingArg && b === 0) {
+          batchPayload.floatingAssignments = floatingArg;
+        }
+
+        const batchRes = await window.syncEngine.executeNetworkRequest(syncUrl, 'POST', batchPayload, 180000);
+        if (!batchRes || !batchRes.success) {
+          throw new Error((batchRes && (batchRes.error || batchRes.message || (batchRes.result && batchRes.result.error))) || `Batch ${b + 1} failed.`);
+        }
+
+        const updatedRows = batchRes.updatedRows || (batchRes.result && batchRes.result.updatedRows) || [];
+        if (updatedRows.length > 0) {
+          this.mergeComplianceUpdates(updatedRows);
+          totalRowsUpdated += updatedRows.length;
+          if (!newestWeekReturned) {
+            const wks = updatedRows.map(r => r['Week Start']).filter(Boolean);
+            wks.sort((a, b2) => (new Date(b2).getTime() || 0) - (new Date(a).getTime() || 0));
+            if (wks.length > 0) newestWeekReturned = wks[0];
+          }
+        }
+
+        const recentLogs = batchRes.recentLogs || (batchRes.result && batchRes.result.recentLogs);
+        if (recentLogs && recentLogs.length > 0) {
+          this.mergeSafetyLogs(recentLogs);
+        }
+
+        totalWeeksProcessed += (batchRes.result && batchRes.result.weeksProcessed) || batchWeeks.length;
+      }
+
+      this.currentLogs = this.extractLogsFromLocalDB();
+
+      if (window.sheetNavigator) {
+        if (newestWeekReturned) {
+          window.sheetNavigator.selectedComplianceWeek = newestWeekReturned;
+        }
+        window.sheetNavigator.renderSafetyCompliance();
+      }
+      if (window.foremanReportCardEngine && typeof window.foremanReportCardEngine.isWorkspaceVisible === 'function' && window.foremanReportCardEngine.isWorkspaceVisible()) {
+        window.foremanReportCardEngine.renderWorkspace({ preservePage: true });
+      }
+
+      renderProgress(100, '✅ All logged weeks recalculated!', `Updated ${totalWeeksProcessed} weeks (${totalRowsUpdated} crew-week rows). Sheet tooltips & formatting are refreshing in the background.`);
+      window.syncEngine.updateStatusUI('synced', `All ${totalWeeksProcessed} weeks recalculated (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
+
+      setTimeout(() => {
+        if (modal) modal.remove();
+      }, 1800);
+      this.showToast(`✅ Recalculated all ${totalWeeksProcessed} logged weeks (${totalRowsUpdated} crew-week rows updated)!`);
+    } catch (err) {
+      console.error('runRecalculateAllLoggedWeeks error:', err);
+      if (modal) modal.remove();
+      window.syncEngine.updateStatusUI('error', 'Full recalculation failed');
+      alert(`❌ Failed to recalculate all logged weeks:\n\n${err.message}`);
     } finally {
       this.isProcessing = false;
     }
@@ -2559,7 +2766,97 @@ class SafetyEmailsEngine {
   }
 
   /**
-   * Retrieves all Monthly Checklist log entries for a crew within the calendar month of weekVal.
+   * Normalizes a foreman name for multi-job crew matching.
+   * Rejects blank, placeholder, and job-number values.
+   */
+  normalizeForemanKey(name) {
+    const s = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!s) return '';
+    const lower = s.toLowerCase();
+    if (lower === 'unknown' || lower === 'unassigned' || lower === 'none' || lower === 'n/a' || lower === 'tbd') {
+      return '';
+    }
+    if (/^\d{2,4}-\d{2}/.test(s)) return '';
+    return lower;
+  }
+
+  /**
+   * Finds sibling jobs led by the same foreman for multi-job safety compliance cross-crediting.
+   * - scope='week': all Safety Compliance rows in the same week sharing the foreman
+   * - scope='month': all Safety Compliance rows in the same calendar month (Monday reference) + Job Tracking rows sharing the foreman
+   */
+  getSiblingJobsForCrew(jobNum, weekOrDateVal, foreman = '', scope = 'week') {
+    const cleanJob = String(jobNum || '').trim();
+    const siblingJobs = new Set();
+    const snap = (window.localDB && typeof window.localDB.getSnapshot === 'function')
+      ? window.localDB.getSnapshot()
+      : (window.localDB && window.localDB.snapshot) || null;
+    const scRows = (snap && snap.tables && snap.tables.safety_compliance && Array.isArray(snap.tables.safety_compliance.rows))
+      ? snap.tables.safety_compliance.rows
+      : [];
+    const jtRows = (snap && snap.tables && snap.tables.job_tracking && Array.isArray(snap.tables.job_tracking.rows))
+      ? snap.tables.job_tracking.rows
+      : [];
+
+    const refDate = this.parseComplianceDate_(weekOrDateVal);
+    const refSun = refDate ? this.getWeekSundayNoon_(refDate) : null;
+    const refMon = refSun ? new Date(refSun.getTime() + 86400000) : null;
+
+    let foremanKey = this.normalizeForemanKey(foreman);
+    if (!foremanKey && cleanJob && refSun) {
+      const ownRow = scRows.find(r => {
+        const rJob = String(r['Job Number'] || r['Job #'] || r['Crew'] || '').trim();
+        if (rJob !== cleanJob) return false;
+        const rDate = this.parseComplianceDate_(r['Week Start'] || r['Week']);
+        return Boolean(rDate && this.isSameComplianceWeek_(rDate, refSun));
+      });
+      if (ownRow) {
+        foremanKey = this.normalizeForemanKey(ownRow['Foreman'] || ownRow['Crew Lead'] || ownRow['Lead']);
+      }
+    }
+    if (!foremanKey && cleanJob) {
+      foremanKey = this.normalizeForemanKey(this.lookupForemanForCrew(cleanJob));
+    }
+    if (!foremanKey) {
+      return { foremanKey: '', siblingJobs };
+    }
+
+    scRows.forEach(r => {
+      const rJob = String(r['Job Number'] || r['Job #'] || r['Crew'] || '').trim();
+      if (!rJob || rJob === cleanJob) return;
+      const rFmKey = this.normalizeForemanKey(r['Foreman'] || r['Crew Lead'] || r['Lead']);
+      if (rFmKey !== foremanKey) return;
+
+      if (refSun) {
+        const rDate = this.parseComplianceDate_(r['Week Start'] || r['Week']);
+        if (!rDate) return;
+        if (scope === 'month') {
+          const rMon = new Date(this.getWeekSundayNoon_(rDate).getTime() + 86400000);
+          if (rMon.getMonth() !== refMon.getMonth() || rMon.getFullYear() !== refMon.getFullYear()) return;
+        } else {
+          if (!this.isSameComplianceWeek_(rDate, refSun)) return;
+        }
+      }
+      siblingJobs.add(rJob);
+    });
+
+    if (scope === 'month') {
+      jtRows.forEach(r => {
+        const rJob = String(r['Job Number'] || r['Job #'] || r['Crew'] || '').trim();
+        if (!rJob || rJob === cleanJob) return;
+        const rFmKey = this.normalizeForemanKey(r['Foreman'] || r['Crew Lead'] || r['Lead']);
+        if (rFmKey === foremanKey) {
+          siblingJobs.add(rJob);
+        }
+      });
+    }
+
+    return { foremanKey, siblingJobs };
+  }
+
+  /**
+   * Retrieves all Monthly Checklist log entries for a crew (including same-foreman sibling jobs)
+   * within the calendar month of weekVal. Direct job matches come first, followed by sibling matches.
    */
   getMonthlyChecklistsForCrew(jobNum, weekVal, foreman) {
     if (!this.currentLogs || this.currentLogs.length === 0) {
@@ -2580,25 +2877,49 @@ class SafetyEmailsEngine {
       }
     }
 
-    const matches = (this.currentLogs || []).filter(l => {
-      if (l.type !== 'Monthly Checklist' && l.sheetName !== 'Monthly Checklist Log') return false;
+    const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, weekVal, foreman, 'month');
 
-      if (!this.logMatchesCrew(l, cleanJob, cleanForeman)) return false;
+    const directMatches = [];
+    const siblingMatches = [];
+
+    (this.currentLogs || []).forEach(l => {
+      if (l.type !== 'Monthly Checklist' && l.sheetName !== 'Monthly Checklist Log') return;
+      const stLower = String(l.status || '').trim().toLowerCase();
+      if (stLower === 'duplicate' || stLower === 'error') return;
 
       if (targetMonth !== -1 && targetYear !== -1) {
         const itemDate = this.parseDateHelper(l.date || l.dateReceived);
         if (itemDate) {
           if (itemDate.getMonth() !== targetMonth || itemDate.getFullYear() !== targetYear) {
-            return false;
+            return;
           }
         }
       }
-      return true;
+
+      if (this.logMatchesCrew(l, cleanJob, cleanForeman)) {
+        directMatches.push(l);
+        return;
+      }
+
+      // Check sibling jobs / same foreman across the calendar month
+      if (foremanKey) {
+        const lCred = String(l.creditedTo || '').trim();
+        const lJob = String(l.jobNumber || '').trim();
+        const lFmKey = this.normalizeForemanKey(l.foreman);
+        const matchesSiblingJob = (lCred && siblingJobs.has(lCred)) || (lJob && siblingJobs.has(lJob));
+        const matchesForeman = Boolean(lFmKey && lFmKey === foremanKey && (stLower === 'credited' || stLower === 'unknown job' || stLower === 'skipped' || lCred));
+        if (matchesSiblingJob || matchesForeman) {
+          siblingMatches.push({
+            ...l,
+            _sharedFromJob: lCred || lJob
+          });
+        }
+      }
     });
 
     const seen = new Set();
     const deduped = [];
-    matches.forEach(m => {
+    [...directMatches, ...siblingMatches].forEach(m => {
       const key = m.emailId || m.id;
       if (!seen.has(key)) {
         seen.add(key);
@@ -2607,6 +2928,102 @@ class SafetyEmailsEngine {
     });
 
     return deduped;
+  }
+
+  /**
+   * Resolves whether a compliance cell's credit came directly from this job or from a
+   * same-foreman sibling job. Used for transparent tooltips and PDF lookup.
+   * Returns { isShared, sharedFromJob, log } or null.
+   */
+  getCellCreditSource(jobNum, colHeader, weekStart, foreman = '') {
+    if (!this.currentLogs || this.currentLogs.length === 0) {
+      this.currentLogs = this.extractLogsFromLocalDB();
+    }
+    const cleanJob = String(jobNum || '').trim();
+    const cleanWeek = String(weekStart || '').trim();
+    const cleanForeman = String(foreman || '').trim();
+    const hLower = String(colHeader || '').toLowerCase();
+
+    if (!cleanJob) return null;
+
+    let targetType = 'JHA';
+    if (hLower.includes('meeting')) targetType = 'Weekly Safety Meeting';
+    else if (hLower.includes('checklist')) targetType = 'Monthly Checklist';
+
+    if (targetType === 'Monthly Checklist') {
+      const checklists = this.getMonthlyChecklistsForCrew(cleanJob, cleanWeek, cleanForeman);
+      if (checklists.length === 0) return null;
+      const first = checklists[0];
+      if (first._sharedFromJob && first._sharedFromJob !== cleanJob) {
+        return { isShared: true, sharedFromJob: first._sharedFromJob, log: first };
+      }
+      return { isShared: false, sharedFromJob: null, log: first };
+    }
+
+    const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, cleanWeek, cleanForeman, 'week');
+    const isSiblingLog = (l) => {
+      if (!foremanKey) return false;
+      const stLower = String(l.status || '').trim().toLowerCase();
+      if (stLower === 'duplicate' || stLower === 'error') return false;
+      const lCred = String(l.creditedTo || '').trim();
+      const lJob = String(l.jobNumber || '').trim();
+      if ((lCred && siblingJobs.has(lCred)) || (lJob && siblingJobs.has(lJob))) return true;
+      const lFmKey = this.normalizeForemanKey(l.foreman);
+      return Boolean(lFmKey && lFmKey === foremanKey && (stLower === 'credited' || lCred));
+    };
+
+    if (targetType === 'Weekly Safety Meeting') {
+      const wStart = this.parseDateHelper(cleanWeek);
+      const matchesWeek = (l) => {
+        if (!wStart) return true;
+        const mDate = this.parseComplianceDate_(l.date) || this.parseComplianceDate_(l.dateReceived);
+        return Boolean(mDate && this.isSameComplianceWeek_(mDate, wStart));
+      };
+      const allWeekly = (this.currentLogs || []).filter(l =>
+        (l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log') && matchesWeek(l)
+      );
+      const direct = allWeekly.find(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
+      if (direct) return { isShared: false, sharedFromJob: null, log: direct };
+
+      const sib = allWeekly.find(isSiblingLog);
+      if (sib) {
+        const srcJob = String(sib.creditedTo || sib.jobNumber || '').trim();
+        return { isShared: Boolean(srcJob && srcJob !== cleanJob), sharedFromJob: (srcJob && srcJob !== cleanJob) ? srcJob : null, log: sib };
+      }
+      return null;
+    }
+
+    // Daily JHA
+    const dayMap = { 'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6 };
+    let targetDateObj = null;
+    if (cleanWeek && dayMap[hLower] !== undefined) {
+      const wStart = this.parseDateHelper(cleanWeek);
+      if (wStart) {
+        targetDateObj = new Date(wStart.getTime() + dayMap[hLower] * 86400000);
+      }
+    }
+    if (!targetDateObj) return null;
+
+    const matchesDay = (l) => {
+      const itemDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
+      return Boolean(itemDate &&
+        itemDate.getFullYear() === targetDateObj.getFullYear() &&
+        itemDate.getMonth() === targetDateObj.getMonth() &&
+        itemDate.getDate() === targetDateObj.getDate());
+    };
+
+    const dayJhas = (this.currentLogs || []).filter(l =>
+      (l.type === 'JHA' || l.sheetName === 'JHA Log') && matchesDay(l)
+    );
+    const directJha = dayJhas.find(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
+    if (directJha) return { isShared: false, sharedFromJob: null, log: directJha };
+
+    const sibJha = dayJhas.find(isSiblingLog);
+    if (sibJha) {
+      const srcJob = String(sibJha.creditedTo || sibJha.jobNumber || '').trim();
+      return { isShared: Boolean(srcJob && srcJob !== cleanJob), sharedFromJob: (srcJob && srcJob !== cleanJob) ? srcJob : null, log: sibJha };
+    }
+    return null;
   }
 
   /**
@@ -3449,62 +3866,69 @@ class SafetyEmailsEngine {
       }
     }
 
-    // 2. Weekly Safety Meeting handling
+    // 2. Weekly Safety Meeting handling (direct match first, then same-foreman sibling job)
     if (targetType === 'Weekly Safety Meeting') {
-      const weeklyLogs = (this.currentLogs || []).filter(l => {
-        const isWeekly = l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log';
-        if (!isWeekly) return false;
-        return this.logMatchesCrew(l, cleanJob, cleanForeman);
-      });
-      weeklyLogs.sort((a, b) => {
-        const aExact = String(a.creditedTo || '').trim() === cleanJob ? 1 : 0;
-        const bExact = String(b.creditedTo || '').trim() === cleanJob ? 1 : 0;
-        return bExact - aExact;
-      });
-
-      if (weeklyLogs.length > 0) {
+      const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, cleanWeek, cleanForeman, 'week');
+      const findBestWeeklyInPool = (pool) => {
+        if (!pool || pool.length === 0) return null;
         let bestMatch = null;
         let hasValidWeek = false;
         if (cleanWeek) {
           const wStart = this.parseDateHelper(cleanWeek);
           if (wStart) {
             hasValidWeek = true;
-            // Sunday noon reference
             const startMs = wStart.getTime() - 24 * 60 * 60 * 1000;
             const endMs = wStart.getTime() + 7 * 24 * 60 * 60 * 1000;
-            bestMatch = weeklyLogs.find(l => {
-              const mDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
-              if (mDate) {
-                return mDate.getTime() >= startMs && mDate.getTime() <= endMs;
-              }
-              return false;
+            bestMatch = pool.find(l => {
+              const mDate = this.parseComplianceDate_(l.date) || this.parseDateHelper(l.dateReceived);
+              return Boolean(mDate && mDate.getTime() >= startMs && mDate.getTime() <= endMs);
             });
-            // Extended search window if needed (covers slight timezone shifts)
             if (!bestMatch) {
               const extStartMs = wStart.getTime() - 4 * 24 * 60 * 60 * 1000;
               const extEndMs = wStart.getTime() + 11 * 24 * 60 * 60 * 1000;
-              bestMatch = weeklyLogs.find(l => {
-                const mDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
-                if (mDate) {
-                  return mDate.getTime() >= extStartMs && mDate.getTime() <= extEndMs;
-                }
-                return false;
+              bestMatch = pool.find(l => {
+                const mDate = this.parseComplianceDate_(l.date) || this.parseDateHelper(l.dateReceived);
+                return Boolean(mDate && mDate.getTime() >= extStartMs && mDate.getTime() <= extEndMs);
               });
             }
           }
         }
-        // Fallback to newest weekly meeting only if no valid week filter was supplied
         if (!bestMatch && !hasValidWeek) {
-          bestMatch = weeklyLogs[0];
+          bestMatch = pool[0];
         }
-        if (bestMatch) {
-          this.openPdfViewer(bestMatch);
-          return;
-        }
+        return bestMatch;
+      };
+
+      const directWeekly = (this.currentLogs || []).filter(l => {
+        const isWeekly = l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log';
+        if (!isWeekly) return false;
+        return this.logMatchesCrew(l, cleanJob, cleanForeman);
+      });
+      directWeekly.sort((a, b) => {
+        const aExact = String(a.creditedTo || '').trim() === cleanJob ? 1 : 0;
+        const bExact = String(b.creditedTo || '').trim() === cleanJob ? 1 : 0;
+        return bExact - aExact;
+      });
+
+      let bestWeekly = findBestWeeklyInPool(directWeekly);
+      if (!bestWeekly && foremanKey) {
+        const siblingWeekly = (this.currentLogs || []).filter(l => {
+          const isWeekly = l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log';
+          if (!isWeekly) return false;
+          const lCred = String(l.creditedTo || '').trim();
+          const lJob = String(l.jobNumber || '').trim();
+          const lFm = this.normalizeForemanKey(l.foreman);
+          return (lCred && siblingJobs.has(lCred)) || (lJob && siblingJobs.has(lJob)) || (lFm && lFm === foremanKey);
+        });
+        bestWeekly = findBestWeeklyInPool(siblingWeekly);
+      }
+      if (bestWeekly) {
+        this.openPdfViewer(bestWeekly);
+        return;
       }
     }
 
-    // 3. Daily JHA handling
+    // 3. Daily JHA handling (direct match first, then same-foreman sibling job for that exact day)
     if (targetType === 'JHA') {
       const dayMap = { 'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6 };
       const dateMatch = String(colHeader).match(/(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/);
@@ -3521,35 +3945,55 @@ class SafetyEmailsEngine {
         }
       }
 
-      const jhaLogs = (this.currentLogs || []).filter(l => {
+      const findBestJhaInPool = (pool, allowLatestFallback) => {
+        if (!pool || pool.length === 0) return null;
+        let match = null;
+        if (targetDateObj) {
+          match = pool.find(l => {
+            const itemDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
+            return Boolean(itemDate &&
+              itemDate.getFullYear() === targetDateObj.getFullYear() &&
+              itemDate.getMonth() === targetDateObj.getMonth() &&
+              itemDate.getDate() === targetDateObj.getDate());
+          });
+        }
+        if (!match && dateSubstr) {
+          match = pool.find(l =>
+            (l.date && l.date.includes(dateSubstr)) || (l.dateReceived && l.dateReceived.includes(dateSubstr))
+          );
+        }
+        if (!match && allowLatestFallback) {
+          match = pool[0];
+        }
+        return match;
+      };
+
+      const directJhas = (this.currentLogs || []).filter(l => {
         if (l.type !== 'JHA' && l.sheetName !== 'JHA Log') return false;
         return this.logMatchesCrew(l, cleanJob, cleanForeman);
       });
-      jhaLogs.sort((a, b) => {
+      directJhas.sort((a, b) => {
         const aExact = String(a.creditedTo || '').trim() === cleanJob ? 1 : 0;
         const bExact = String(b.creditedTo || '').trim() === cleanJob ? 1 : 0;
         return bExact - aExact;
       });
 
-      let bestJha = null;
-      if (targetDateObj) {
-        bestJha = jhaLogs.find(l => {
-          const itemDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
-          if (itemDate) {
-            return itemDate.getFullYear() === targetDateObj.getFullYear() &&
-                   itemDate.getMonth() === targetDateObj.getMonth() &&
-                   itemDate.getDate() === targetDateObj.getDate();
-          }
-          return false;
-        });
+      let bestJha = findBestJhaInPool(directJhas, false);
+      if (!bestJha) {
+        const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanJob, cleanWeek, cleanForeman, 'week');
+        if (foremanKey) {
+          const siblingJhas = (this.currentLogs || []).filter(l => {
+            if (l.type !== 'JHA' && l.sheetName !== 'JHA Log') return false;
+            const lCred = String(l.creditedTo || '').trim();
+            const lJob = String(l.jobNumber || '').trim();
+            const lFm = this.normalizeForemanKey(l.foreman);
+            return (lCred && siblingJobs.has(lCred)) || (lJob && siblingJobs.has(lJob)) || (lFm && lFm === foremanKey);
+          });
+          bestJha = findBestJhaInPool(siblingJhas, false);
+        }
       }
-      if (!bestJha && dateSubstr) {
-        bestJha = jhaLogs.find(l => {
-          return (l.date && l.date.includes(dateSubstr)) || (l.dateReceived && l.dateReceived.includes(dateSubstr));
-        });
-      }
-      if (!bestJha && jhaLogs.length > 0) {
-        bestJha = jhaLogs[0];
+      if (!bestJha && directJhas.length > 0 && !targetDateObj) {
+        bestJha = directJhas[0];
       }
       if (bestJha) {
         this.openPdfViewer(bestJha);
@@ -3696,13 +4140,13 @@ class SafetyEmailsEngine {
   }
 
   /**
-   * Checks whether this.currentLogs contains at least one Credited log entry matching
-   * targetCrew for the given period and reportType.
+   * Evaluates whether targetCrew (directly or via a same-foreman sibling job) has a credited
+   * log entry for the given period and reportType, preserving on-time over late.
    */
-  hasCreditedLogForPeriod(targetCrew, dateStr, reportType) {
+  evaluateCrewPeriodCredit(targetCrew, dateStr, reportType, foreman = '') {
     const cleanCrew = String(targetCrew || '').trim();
     const targetDate = this.parseComplianceDate_(dateStr);
-    if (!cleanCrew || !targetDate) return false;
+    if (!cleanCrew || !targetDate) return { credited: false, isLate: false, isDirect: false, sharedFromJob: null };
 
     if (!this.currentLogs || this.currentLogs.length === 0) {
       this.currentLogs = this.extractLogsFromLocalDB();
@@ -3713,53 +4157,123 @@ class SafetyEmailsEngine {
     const isMonthly = typeLower.includes('checklist') || typeLower.includes('monthly');
     const isJha = typeLower.includes('jha');
 
-    const targetMon = new Date(this.getWeekSundayNoon_(targetDate).getTime() + 86400000);
+    const targetSun = this.getWeekSundayNoon_(targetDate);
+    const targetMon = new Date(targetSun.getTime() + 86400000);
+    const scope = isMonthly ? 'month' : 'week';
+    const { foremanKey, siblingJobs } = this.getSiblingJobsForCrew(cleanCrew, dateStr, foreman, scope);
 
-    return (this.currentLogs || []).some(l => {
-      if (!l || String(l.status || '').trim() !== 'Credited') return false;
+    let hasDirect = false;
+    let hasSibling = false;
+    let hasOnTime = false;
+    let sharedFromJob = null;
+
+    const isLogLate = (l, lDate) => {
+      if (isMonthly) return false;
+      const recDt = this.parseComplianceDate_(l.dateReceived);
+      if (recDt && lDate) {
+        return this.getWeekSundayNoon_(recDt).getTime() > this.getWeekSundayNoon_(lDate).getTime();
+      }
+      return String(l.notes || '').toUpperCase().includes('LATE');
+    };
+
+    (this.currentLogs || []).forEach(l => {
+      if (!l) return;
+      const st = String(l.status || '').trim();
+      if (isMonthly) {
+        if (st !== 'Credited' && st !== 'Unknown Job' && st !== 'Skipped') return;
+      } else {
+        if (st !== 'Credited') return;
+      }
+
       const lType = String(l.type || l.sheetName || '').toLowerCase();
-      if (isWeekly && !(lType.includes('meeting') || lType.includes('weekly'))) return false;
-      if (isMonthly && !(lType.includes('checklist') || lType.includes('monthly'))) return false;
-      if (isJha && !lType.includes('jha')) return false;
-
-      if (!this.logMatchesCrew(l, cleanCrew, '')) return false;
+      if (isWeekly && !(lType.includes('meeting') || lType.includes('weekly'))) return;
+      if (isMonthly && !(lType.includes('checklist') || lType.includes('monthly'))) return;
+      if (isJha && !lType.includes('jha')) return;
 
       const lDate = this.parseComplianceDate_(l.date || l.dateReceived);
-      if (!lDate) return false;
+      if (!lDate) return;
 
+      let matchesPeriod = false;
       if (isWeekly) {
-        return this.isSameComplianceWeek_(lDate, targetDate);
+        matchesPeriod = this.isSameComplianceWeek_(lDate, targetDate);
+      } else if (isMonthly) {
+        matchesPeriod = lDate.getMonth() === targetMon.getMonth() && lDate.getFullYear() === targetMon.getFullYear();
+      } else if (isJha) {
+        matchesPeriod = this.isSameComplianceWeek_(lDate, targetDate) && lDate.getDay() === targetDate.getDay();
       }
-      if (isMonthly) {
-        return lDate.getMonth() === targetMon.getMonth() && lDate.getFullYear() === targetMon.getFullYear();
+      if (!matchesPeriod) return;
+
+      const isDirectMatch = this.logMatchesCrew(l, cleanCrew, '');
+      let isSibMatch = false;
+      if (!isDirectMatch && foremanKey) {
+        const lCred = String(l.creditedTo || '').trim();
+        const lJob = String(l.jobNumber || '').trim();
+        const lFmKey = this.normalizeForemanKey(l.foreman);
+        isSibMatch = (lCred && siblingJobs.has(lCred)) || (lJob && siblingJobs.has(lJob)) || (lFmKey && lFmKey === foremanKey);
       }
-      if (isJha) {
-        return this.isSameComplianceWeek_(lDate, targetDate) && lDate.getDay() === targetDate.getDay();
+
+      if (!isDirectMatch && !isSibMatch) return;
+
+      const late = isLogLate(l, lDate);
+      if (!late) hasOnTime = true;
+      if (isDirectMatch) {
+        hasDirect = true;
+      } else {
+        hasSibling = true;
+        if (!sharedFromJob || !late) {
+          sharedFromJob = String(l.creditedTo || l.jobNumber || '').trim() || sharedFromJob;
+        }
       }
-      return false;
     });
+
+    const credited = hasDirect || hasSibling;
+    return {
+      credited,
+      isLate: credited && !hasOnTime,
+      isDirect: hasDirect,
+      sharedFromJob: hasDirect ? null : sharedFromJob
+    };
   }
 
   /**
-   * Re-evaluates a crew's compliance cell for (targetCrew, dateStr, reportType) from current logs
-   * and updates safety_compliance immediately (either crediting or un-crediting stale checkmarks).
+   * Checks whether this.currentLogs contains at least one Credited log entry matching
+   * targetCrew (or a same-foreman sibling job) for the given period and reportType.
+   */
+  hasCreditedLogForPeriod(targetCrew, dateStr, reportType, foreman = '') {
+    return this.evaluateCrewPeriodCredit(targetCrew, dateStr, reportType, foreman).credited;
+  }
+
+  /**
+   * Re-evaluates a crew's compliance cell (and its same-foreman sibling jobs) for
+   * (targetCrew, dateStr, reportType) from current logs and updates safety_compliance immediately.
    */
   reconcileComplianceCellFromLogs(targetCrew, dateStr, reportType, foreman = '') {
     const cleanCrew = String(targetCrew || '').trim();
     if (!cleanCrew || !dateStr) return;
-    const stillCredited = this.hasCreditedLogForPeriod(cleanCrew, dateStr, reportType);
-    this.creditComplianceRecordLocally({
-      crew: cleanCrew,
-      originalJob: cleanCrew,
-      dateStr: dateStr,
-      reportType: reportType,
-      status: stillCredited ? 'Credited' : 'Uncredited',
-      foreman: foreman,
-      onlyUncreditIfChecked: !stillCredited
+
+    const typeLower = String(reportType || '').toLowerCase();
+    const isMonthly = typeLower.includes('checklist') || typeLower.includes('monthly');
+    const { siblingJobs } = this.getSiblingJobsForCrew(cleanCrew, dateStr, foreman, isMonthly ? 'month' : 'week');
+    const allCrewsToReconcile = [cleanCrew, ...Array.from(siblingJobs)];
+
+    allCrewsToReconcile.forEach((crewId, idx) => {
+      const isSiblingPass = idx > 0;
+      const evalRes = this.evaluateCrewPeriodCredit(crewId, dateStr, reportType, foreman);
+      this.creditComplianceRecordLocally({
+        crew: crewId,
+        originalJob: crewId,
+        dateStr: dateStr,
+        reportType: reportType,
+        status: evalRes.credited ? 'Credited' : 'Uncredited',
+        isLate: evalRes.isLate,
+        foreman: foreman,
+        onlyUncreditIfChecked: !evalRes.credited,
+        respectExcusedCells: isSiblingPass || !evalRes.isDirect
+      });
     });
   }
 
-  creditComplianceRecordLocally({ crew, originalJob, dateStr, reportType, status, foreman, onlyUncreditIfChecked = false }) {
+  creditComplianceRecordLocally({ crew, originalJob, dateStr, reportType, status, isLate = false, foreman, onlyUncreditIfChecked = false, respectExcusedCells = false }) {
     if (!window.localDB || !window.localDB.snapshot || !window.localDB.snapshot.tables) return;
     const snap = window.localDB.snapshot;
     const scTable = snap.tables.safety_compliance;
@@ -3769,6 +4283,9 @@ class SafetyEmailsEngine {
     if (!targetCrew) return;
 
     const reportDate = this.parseComplianceDate_(dateStr) || new Date();
+    const typeLower = String(reportType || '').toLowerCase();
+    const isMonthly = typeLower.includes('checklist') || typeLower.includes('monthly');
+    const targetMon = new Date(this.getWeekSundayNoon_(reportDate).getTime() + 86400000);
 
     const isMatchCrew = (r) => {
       const jn = String(r['Job Number'] || r['Job #'] || r['Crew'] || '').trim().toLowerCase();
@@ -3777,31 +4294,43 @@ class SafetyEmailsEngine {
       if (jn === tc) return true;
       const jnBase = jn.split('.')[0].trim();
       const tcBase = tc.split('.')[0].trim();
-      if (jnBase && jnBase === tcBase) return true;
+      if (jnBase && jnBase === tcBase && !jn.includes('(') && !tc.includes('(')) return true;
       const aliasMap = (snap.configs && snap.configs['FY_TRANSITION_ALIAS_MAP']) || {};
       if (aliasMap[tc] && aliasMap[tc].toLowerCase() === jn) return true;
       if (aliasMap[jn] && aliasMap[jn].toLowerCase() === tc) return true;
       return false;
     };
 
-    const matchingRow = scTable.rows.find(r => {
+    // For Monthly Checklists, update ALL weeks in the same calendar month; otherwise just the matching week
+    const matchingRows = scTable.rows.filter(r => {
       if (!isMatchCrew(r)) return false;
       const wDate = this.parseComplianceDate_(r['Week Start'] || r['Week']);
-      return Boolean(wDate && this.isSameComplianceWeek_(wDate, reportDate));
+      if (!wDate) return false;
+      if (isMonthly) {
+        const rowMon = new Date(this.getWeekSundayNoon_(wDate).getTime() + 86400000);
+        return rowMon.getMonth() === targetMon.getMonth() && rowMon.getFullYear() === targetMon.getFullYear();
+      }
+      return this.isSameComplianceWeek_(wDate, reportDate);
     });
 
-    if (matchingRow) {
+    const isExcusedCellValue = (val) => {
+      const s = String(val || '').trim();
+      const u = s.toUpperCase();
+      return !s || u === 'N/A' || u === 'DNW' || u === '❌W' || s.includes('🏖️') || u.includes('HOLIDAY');
+    };
+
+    let anyModified = false;
+    matchingRows.forEach(matchingRow => {
       const isCredited = (status === 'Credited');
       const weekSun = this.getWeekSundayNoon_(this.parseComplianceDate_(matchingRow['Week Start'] || matchingRow['Week']) || reportDate);
       const weekSatEnd = new Date(weekSun.getFullYear(), weekSun.getMonth(), weekSun.getDate() + 6, 23, 59, 59);
       const uncreditedMark = (new Date() > weekSatEnd) ? '❌' : '⏳';
-      const markValue = isCredited ? '✅' : uncreditedMark;
-      const typeLower = String(reportType || '').toLowerCase();
+      const markValue = isCredited ? (isLate ? '✅L' : '✅') : uncreditedMark;
 
       let cellKey = '';
       if (typeLower.includes('meeting') || typeLower.includes('weekly')) {
         cellKey = 'Weekly Meeting';
-      } else if (typeLower.includes('checklist') || typeLower.includes('monthly')) {
+      } else if (isMonthly) {
         cellKey = 'Monthly Checklist';
       } else if (typeLower.includes('jha')) {
         const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -3810,8 +4339,13 @@ class SafetyEmailsEngine {
 
       if (cellKey) {
         const currCell = String(matchingRow[cellKey] || '');
+        // Never overwrite N/A, DNW, or Holiday cells on sibling/skipped jobs
+        if (respectExcusedCells && isExcusedCellValue(currCell)) {
+          return;
+        }
         if (isCredited || !onlyUncreditIfChecked || currCell.includes('✅')) {
           matchingRow[cellKey] = markValue;
+          anyModified = true;
         }
       }
 
@@ -3825,15 +4359,15 @@ class SafetyEmailsEngine {
       let hasPending = false;
       for (const d of allDays) {
         const v = String(matchingRow[d] || '');
-        if (v.startsWith('❌')) hasMissing = true;
+        if (v.startsWith('❌') && v.toUpperCase() !== '❌W') hasMissing = true;
         else if (v.includes('⏳')) hasPending = true;
       }
       const wm = String(matchingRow['Weekly Meeting'] || '');
-      if (wm.startsWith('❌')) hasMissing = true;
+      if (wm.startsWith('❌') && wm.toUpperCase() !== '❌W') hasMissing = true;
       else if (wm.includes('⏳')) hasPending = true;
 
       const mc = String(matchingRow['Monthly Checklist'] || '');
-      if (mc.startsWith('❌')) hasMissing = true;
+      if (mc.startsWith('❌') && mc.toUpperCase() !== '❌W') hasMissing = true;
       else if (mc.includes('⏳')) hasPending = true;
 
       if (hasMissing) matchingRow['Status'] = 'Missing Reports';
@@ -3854,8 +4388,9 @@ class SafetyEmailsEngine {
           });
         }
       }
+    });
 
-      // Persist snapshot to disk
+    if (anyModified) {
       if (typeof window.localDB.markTableDirty === 'function') {
         window.localDB.markTableDirty('safety_compliance');
       }
@@ -3863,7 +4398,6 @@ class SafetyEmailsEngine {
         window.localDB.persistSnapshot(snap);
       }
 
-      // Re-render Safety Compliance view immediately
       if (window.sheetNavigator && typeof window.sheetNavigator.renderSafetyCompliance === 'function') {
         window.sheetNavigator.renderSafetyCompliance();
       }
@@ -4186,6 +4720,13 @@ class SafetyEmailsEngine {
     const logIdx = (this.currentLogs || []).indexOf(log);
     if (logIdx !== -1) {
       this.currentLogs.splice(logIdx, 1);
+    }
+
+    // Reconcile Safety Compliance locally for the deleted log's crew and same-foreman siblings
+    const delCrew = String(log.creditedTo || log.jobNumber || '').trim();
+    const delDate = String(log.date || log.dateReceived || '').trim();
+    if (delCrew && delDate) {
+      this.reconcileComplianceCellFromLogs(delCrew, delDate, log.type || log.sheetName, log.foreman || '');
     }
 
     // Re-render table

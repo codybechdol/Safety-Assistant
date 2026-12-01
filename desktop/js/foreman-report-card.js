@@ -1037,6 +1037,7 @@ class ForemanReportCardEngine {
     // -----------------------------------------------------------------------
     const monthlyLogTable = this.db ? this.db.getTable('monthly_checklist_log') : null;
     const monthlyLogByJobMonth = new Map(); // `${baseJob}|${YYYY-MM}` -> Array of submissions
+    const monthlyLogByForemanMonth = new Map(); // `${canonicalForeman}|${YYYY-MM}` -> Array of submissions (for sibling-job credit)
 
     if (monthlyLogTable && Array.isArray(monthlyLogTable.rows)) {
       monthlyLogTable.rows.forEach(r => {
@@ -1062,10 +1063,21 @@ class ForemanReportCardEngine {
           if (mapped) targetJobs.add(mapped);
         });
 
+        const primaryJob = credJob || origJob;
+        let logForeman = this.resolveCanonicalName(r['Foreman'] || '', aliasMap);
+        if (!isValidForemanName(logForeman)) logForeman = '';
+        if (!logForeman && primaryJob) {
+          const jtOwner = jtByBaseJob.get(primaryJob);
+          if (jtOwner && isValidForemanName(jtOwner.foreman)) {
+            logForeman = jtOwner.foreman;
+          }
+        }
+
         const entry = {
           reportDate: reportDt,
           dateReceived: receivedDt,
-          foreman: this.resolveCanonicalName(r['Foreman'] || '', aliasMap),
+          foreman: logForeman,
+          sourceJob: primaryJob,
           vehicleNumber: String(r['Vehicle Number'] || r['Equipment Number'] || '').trim(),
           emailSubject: String(r['Email Subject'] || '').trim(),
           status: String(r['Status'] || '').trim()
@@ -1077,6 +1089,12 @@ class ForemanReportCardEngine {
           if (!monthlyLogByJobMonth.has(k)) monthlyLogByJobMonth.set(k, []);
           monthlyLogByJobMonth.get(k).push(entry);
         });
+
+        if (logForeman && isValidForemanName(logForeman)) {
+          const fk = `${logForeman}|${mKey}`;
+          if (!monthlyLogByForemanMonth.has(fk)) monthlyLogByForemanMonth.set(fk, []);
+          monthlyLogByForemanMonth.get(fk).push(entry);
+        }
       });
     }
 
@@ -1366,12 +1384,24 @@ class ForemanReportCardEngine {
 
         // Grace deadline: 1st week of following month (through the 7th at 23:59:59)
         const graceDeadline = new Date(yNum, mNum, 7, 23, 59, 59, 999);
+        const monthLastDayStart = new Date(yNum, mNum, 0, 0, 0, 0);
         const allCellsNa = ms.monthlyCells.length > 0 && ms.monthlyCells.every(c => {
           const t = String(c || '').trim().toUpperCase();
           return !t || t === 'N/A' || t === '—' || t === '-';
         });
         const anyCellCheckmark = ms.monthlyCells.some(c => String(c || '').includes('✅'));
-        const logEntries = monthlyLogByJobMonth.get(`${baseJob}|${mKey}`) || [];
+        const directLogEntries = monthlyLogByJobMonth.get(`${baseJob}|${mKey}`) || [];
+        const isSkippedByConfig = (allCellsNa || Boolean(jt && jt.skipMonthlyChecklist)) && directLogEntries.length === 0 && !anyCellCheckmark;
+
+        // Multi-job sibling credit: if this non-skipped job has no direct Monthly Checklist Log entry,
+        // check whether the same foreman submitted one on another job in the same calendar month
+        // so On-Time vs Late evaluation uses the real submission receipt timestamp.
+        let siblingLogEntries = [];
+        if (directLogEntries.length === 0 && !isSkippedByConfig && attributedForeman && attributedForeman !== 'Unassigned') {
+          siblingLogEntries = monthlyLogByForemanMonth.get(`${attributedForeman}|${mKey}`) || [];
+        }
+        const logEntries = directLogEntries.length > 0 ? directLogEntries : siblingLogEntries;
+        const usedSiblingMonthly = directLogEntries.length === 0 && siblingLogEntries.length > 0;
 
         // Check earliest submission in Monthly Checklist Log
         let earliestLog = null;
@@ -1388,8 +1418,19 @@ class ForemanReportCardEngine {
         let outcome = 'missing'; // 'onTime' | 'late' | 'missing' | 'pending' | 'exempt_short' | 'skipped'
         let receivedDate = earliestLog ? earliestLog.dateReceived : null;
         let daysPastGrace = 0;
+        const sharedFromJob = (usedSiblingMonthly && earliestLog && earliestLog.sourceJob && earliestLog.sourceJob !== baseJob)
+          ? earliestLog.sourceJob
+          : null;
 
-        const isSkipped = (allCellsNa || (jt && jt.skipMonthlyChecklist)) && !earliestLog && !anyCellCheckmark;
+        const isCompletedBeforeMonthEnd = Boolean(
+          !earliestLog &&
+          !anyCellCheckmark &&
+          jt &&
+          jt.status === 'Completed' &&
+          jt.actualEndDate &&
+          jt.actualEndDate.getTime() < monthLastDayStart.getTime()
+        );
+        const isSkipped = isSkippedByConfig || isCompletedBeforeMonthEnd;
         const meetsFourWeekRule = ms.maxStreak >= 4;
 
         if (isSkipped) {
@@ -1426,6 +1467,7 @@ class ForemanReportCardEngine {
           graceDeadline,
           receivedDate,
           daysPastGrace,
+          sharedFromJob,
           submittedAnyway: !meetsFourWeekRule && Boolean(earliestLog || anyCellCheckmark)
         });
       });
