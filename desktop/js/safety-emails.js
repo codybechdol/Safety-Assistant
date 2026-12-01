@@ -2044,6 +2044,9 @@ class SafetyEmailsEngine {
     }
 
     this._activeViewingLog = log;
+    if (typeof this.closeComplianceCellActionModal === 'function') {
+      this.closeComplianceCellActionModal();
+    }
 
     const modal = document.getElementById('safety-pdf-modal');
     const body = document.getElementById('safety-pdf-modal-body');
@@ -2796,11 +2799,13 @@ class SafetyEmailsEngine {
     const isNoPdf = idStr.startsWith('MANUAL_NOPDF_') || srcStr.includes('no pdf') || notesUpper.includes('[NO_PDF]');
     const isManualLate = idStr.startsWith('MANUAL_LATE_') || notesUpper.includes('[MANUAL_LATE]');
     const isManual = isNoPdf || isManualLate || idStr.startsWith('MANUAL_') || srcStr.startsWith('manual');
-    const cleanNote = notesStr
-      .replace(/\[NO_PDF\]/gi, '')
-      .replace(/\[MANUAL_LATE\]/gi, '')
-      .replace(/\[MANUAL\]/gi, '')
-      .trim();
+    const cleanNote = isManual
+      ? notesStr
+          .replace(/\[NO_PDF\]/gi, '')
+          .replace(/\[MANUAL_LATE\]/gi, '')
+          .replace(/\[MANUAL\]/gi, '')
+          .trim()
+      : '';
     return {
       isManual,
       isNoPdf,
@@ -3051,18 +3056,77 @@ class SafetyEmailsEngine {
 
     if (targetType === 'Weekly Safety Meeting') {
       const wStart = this.parseDateHelper(cleanWeek);
-      const matchesWeek = (l) => {
+      const matchesWeekStrict = (l) => {
         if (!wStart) return true;
         const mDate = this.parseComplianceDate_(l.date) || this.parseComplianceDate_(l.dateReceived);
         return Boolean(mDate && this.isSameComplianceWeek_(mDate, wStart));
       };
-      const allWeekly = (this.currentLogs || []).filter(l =>
-        (l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log') && matchesWeek(l)
+      const matchesWeekExtended = (l) => {
+        if (!wStart) return true;
+        const mDate = this.parseComplianceDate_(l.date) || this.parseComplianceDate_(l.dateReceived);
+        if (!mDate) return false;
+        const extStartMs = wStart.getTime() - 4 * 86400000;
+        const extEndMs = wStart.getTime() + 11 * 86400000;
+        return mDate.getTime() >= extStartMs && mDate.getTime() <= extEndMs;
+      };
+      const allWeeklyLogs = (this.currentLogs || []).filter(l =>
+        (l.type === 'Weekly Safety Meeting' || l.sheetName === 'Weekly Safety Log')
       );
-      const directPool = allWeekly.filter(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
-      const directBest = pickBest(directPool);
-      const sibPool = allWeekly.filter(l => !this.logMatchesCrew(l, cleanJob, cleanForeman) && isSiblingLog(l));
-      const sibBest = pickBest(sibPool);
+      const resolveWeekly = (matcher) => {
+        const matched = allWeeklyLogs.filter(matcher);
+        const directPool = matched.filter(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
+        const directBest = pickBest(directPool);
+        const sibPool = matched.filter(l => !this.logMatchesCrew(l, cleanJob, cleanForeman) && isSiblingLog(l));
+        const sibBest = pickBest(sibPool);
+        if (directBest && (!sibBest || this.classifyManualLog(directBest).hasRealPdf || !this.classifyManualLog(sibBest).hasRealPdf)) {
+          return buildInfo(directBest, false, null);
+        }
+        if (sibBest) {
+          return buildInfo(sibBest, true, String(sibBest.creditedTo || sibBest.jobNumber || '').trim());
+        }
+        return directBest ? buildInfo(directBest, false, null) : null;
+      };
+      return resolveWeekly(matchesWeekStrict) || resolveWeekly(matchesWeekExtended);
+    }
+
+    // Daily JHA
+    const dayMap = { 'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6 };
+    let targetDateObj = null;
+    let targetDateSubstr = '';
+    if (cleanWeek && dayMap[hLower] !== undefined) {
+      const wStart = this.parseDateHelper(cleanWeek);
+      if (wStart) {
+        targetDateObj = new Date(wStart.getTime() + dayMap[hLower] * 86400000);
+        targetDateSubstr = `${String(targetDateObj.getMonth() + 1).padStart(2, '0')}/${String(targetDateObj.getDate()).padStart(2, '0')}`;
+      }
+    }
+    if (!targetDateObj) return null;
+
+    const matchesDayExact = (l) => {
+      const itemDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
+      return Boolean(itemDate &&
+        itemDate.getFullYear() === targetDateObj.getFullYear() &&
+        itemDate.getMonth() === targetDateObj.getMonth() &&
+        itemDate.getDate() === targetDateObj.getDate());
+    };
+    const matchesDaySubstr = (l) => {
+      if (!targetDateSubstr) return false;
+      const yStr = String(targetDateObj.getFullYear());
+      const dStr = String(l.date || '');
+      const rStr = String(l.dateReceived || '');
+      return (dStr.includes(targetDateSubstr) && (!/\d{4}/.test(dStr) || dStr.includes(yStr))) ||
+             (rStr.includes(targetDateSubstr) && (!/\d{4}/.test(rStr) || rStr.includes(yStr)));
+    };
+
+    const allJhaLogs = (this.currentLogs || []).filter(l =>
+      (l.type === 'JHA' || l.sheetName === 'JHA Log')
+    );
+    const resolveJha = (matcher) => {
+      const dayJhas = allJhaLogs.filter(matcher);
+      const directJhaPool = dayJhas.filter(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
+      const directBest = pickBest(directJhaPool);
+      const sibJhaPool = dayJhas.filter(l => !this.logMatchesCrew(l, cleanJob, cleanForeman) && isSiblingLog(l));
+      const sibBest = pickBest(sibJhaPool);
 
       if (directBest && (!sibBest || this.classifyManualLog(directBest).hasRealPdf || !this.classifyManualLog(sibBest).hasRealPdf)) {
         return buildInfo(directBest, false, null);
@@ -3071,42 +3135,8 @@ class SafetyEmailsEngine {
         return buildInfo(sibBest, true, String(sibBest.creditedTo || sibBest.jobNumber || '').trim());
       }
       return directBest ? buildInfo(directBest, false, null) : null;
-    }
-
-    // Daily JHA
-    const dayMap = { 'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6 };
-    let targetDateObj = null;
-    if (cleanWeek && dayMap[hLower] !== undefined) {
-      const wStart = this.parseDateHelper(cleanWeek);
-      if (wStart) {
-        targetDateObj = new Date(wStart.getTime() + dayMap[hLower] * 86400000);
-      }
-    }
-    if (!targetDateObj) return null;
-
-    const matchesDay = (l) => {
-      const itemDate = this.parseDateHelper(l.date) || this.parseDateHelper(l.dateReceived);
-      return Boolean(itemDate &&
-        itemDate.getFullYear() === targetDateObj.getFullYear() &&
-        itemDate.getMonth() === targetDateObj.getMonth() &&
-        itemDate.getDate() === targetDateObj.getDate());
     };
-
-    const dayJhas = (this.currentLogs || []).filter(l =>
-      (l.type === 'JHA' || l.sheetName === 'JHA Log') && matchesDay(l)
-    );
-    const directJhaPool = dayJhas.filter(l => this.logMatchesCrew(l, cleanJob, cleanForeman));
-    const directBest = pickBest(directJhaPool);
-    const sibJhaPool = dayJhas.filter(l => !this.logMatchesCrew(l, cleanJob, cleanForeman) && isSiblingLog(l));
-    const sibBest = pickBest(sibJhaPool);
-
-    if (directBest && (!sibBest || this.classifyManualLog(directBest).hasRealPdf || !this.classifyManualLog(sibBest).hasRealPdf)) {
-      return buildInfo(directBest, false, null);
-    }
-    if (sibBest) {
-      return buildInfo(sibBest, true, String(sibBest.creditedTo || sibBest.jobNumber || '').trim());
-    }
-    return directBest ? buildInfo(directBest, false, null) : null;
+    return resolveJha(matchesDayExact) || resolveJha(matchesDaySubstr);
   }
 
   /**
@@ -4578,8 +4608,9 @@ class SafetyEmailsEngine {
     const cleanVal = String(currentCellVal || '').trim();
     const isNoPdfCell = cleanVal === '✅*' || cleanVal.includes('*');
     const creditSrc = this.getCellCreditSource(jobNum, colHeader, weekStart, foreman);
+    const isExplicitManualWithoutPdf = Boolean(creditSrc && creditSrc.isManual && !creditSrc.hasRealPdf);
 
-    if (cleanVal.startsWith('✅') && !isNoPdfCell && creditSrc && creditSrc.hasRealPdf && creditSrc.log) {
+    if (cleanVal.startsWith('✅') && !isNoPdfCell && !isExplicitManualWithoutPdf) {
       this._lastPdfCellContext = {
         jobNum: String(jobNum || '').trim(),
         colHeader: String(colHeader || '').trim(),
@@ -4587,11 +4618,49 @@ class SafetyEmailsEngine {
         foreman: String(foreman || '').trim(),
         currentCellVal: cleanVal
       };
+
+      const hLower = String(colHeader || '').toLowerCase();
+      if (hLower.includes('checklist')) {
+        const realChecklists = this.getMonthlyChecklistsForCrew(jobNum, weekStart, foreman)
+          .filter(l => this.classifyManualLog(l).hasRealPdf);
+        if (realChecklists.length > 0) {
+          this.openPdfViewer(realChecklists[0], realChecklists);
+          return;
+        }
+      } else if (creditSrc && creditSrc.hasRealPdf && creditSrc.log) {
+        this.openPdfViewer(creditSrc.log);
+        return;
+      }
+
+      // Wider matcher fallback (extended week window / MM/DD match / sibling search)
       this.openPdfForComplianceCell(jobNum, colHeader, weekStart, foreman);
       return;
     }
 
     this.openComplianceCellActionModal(jobNum, colHeader, weekStart, foreman, cleanVal);
+  }
+
+  /**
+   * Closes the Quick Status Action modal and restores WindowManager backdrop cleanly.
+   */
+  closeComplianceCellActionModal() {
+    if (this._compActionEscHandler) {
+      document.removeEventListener('keydown', this._compActionEscHandler);
+      this._compActionEscHandler = null;
+    }
+    const existing = document.getElementById('compliance-cell-action-modal');
+    if (existing) {
+      existing.classList.remove('active');
+      existing.style.display = 'none';
+      existing.remove();
+    }
+    if (window.windowManager) {
+      if (typeof window.windowManager.updateBackdrop === 'function') {
+        window.windowManager.updateBackdrop();
+      } else if (typeof window.windowManager.syncBackdrop === 'function') {
+        window.windowManager.syncBackdrop();
+      }
+    }
   }
 
   /**
@@ -4675,8 +4744,7 @@ class SafetyEmailsEngine {
       return;
     }
 
-    const existing = document.getElementById('compliance-cell-action-modal');
-    if (existing) existing.remove();
+    this.closeComplianceCellActionModal();
 
     const cleanJob = String(jobNum || '').trim();
     const cleanForeman = String(foreman || '').trim() || this.lookupForemanForCrew(cleanJob);
@@ -4710,15 +4778,17 @@ class SafetyEmailsEngine {
 
     const modal = document.createElement('div');
     modal.id = 'compliance-cell-action-modal';
-    modal.className = 'modal-overlay';
-    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); z-index: 99992; display: flex; align-items: center; justify-content: center; padding: 16px;';
-    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+    modal.className = 'modal-overlay active';
+    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); z-index: 15000; display: flex; align-items: center; justify-content: center; padding: 16px; pointer-events: auto;';
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) this.closeComplianceCellActionModal();
+    });
 
     const activeRing = (isActive, color) => isActive ? `box-shadow: 0 0 0 2px ${color};` : '';
 
     modal.innerHTML = `
-      <div style="background: var(--bg-secondary, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 11px; max-width: 470px; width: 100%; box-shadow: 0 22px 55px rgba(0, 0, 0, 0.6); overflow: hidden;">
-        <div style="padding: 13px 18px; border-bottom: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+      <div class="modal-box" style="background: var(--bg-secondary, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 11px; max-width: 470px; width: 100%; box-shadow: 0 22px 55px rgba(0, 0, 0, 0.6); overflow: hidden; pointer-events: auto; position: relative; z-index: 15001;">
+        <div class="modal-header wm-draggable-header" style="padding: 13px 18px; border-bottom: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
           <div style="min-width: 0;">
             <div style="font-size: 14px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 6px;">
               <span>${meta.icon}</span>
@@ -4730,10 +4800,10 @@ class SafetyEmailsEngine {
               ${statusPillHtml}
             </div>
           </div>
-          <button type="button" class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px; flex-shrink: 0;" onclick="document.getElementById('compliance-cell-action-modal')?.remove()">✕</button>
+          <button type="button" id="btn-comp-action-close-x" class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px; flex-shrink: 0; cursor: pointer;">✕</button>
         </div>
 
-        <div style="padding: 15px 18px; display: flex; flex-direction: column; gap: 11px;">
+        <div style="padding: 15px 18px; display: flex; flex-direction: column; gap: 11px; max-height: 75vh; overflow-y: auto;">
           ${creditSrc && creditSrc.isShared && creditSrc.sharedFromJob ? `
             <div style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; padding: 7px 10px; font-size: 11.5px; color: #7dd3fc;">
               🔗 Currently credited via sibling job <strong>${this.escapeHtml(creditSrc.sharedFromJob)}</strong> (same crew).
@@ -4785,10 +4855,10 @@ class SafetyEmailsEngine {
         </div>
 
         <div style="padding: 10px 18px; border-top: 1px solid var(--border-color, #334155); display: flex; align-items: center; justify-content: space-between; gap: 8px; background: rgba(15, 23, 42, 0.35);">
-          <button type="button" class="btn btn-secondary" style="font-size: 11.5px; padding: 5px 10px;" onclick="document.getElementById('compliance-cell-action-modal')?.remove(); window.safetyComplianceEngine.openSafetyLogsModal(); window.safetyComplianceEngine.onSearchInput('${this.escapeJs(cleanJob)}');">
+          <button type="button" id="btn-comp-action-view-logs" class="btn btn-secondary" style="font-size: 11.5px; padding: 5px 10px; cursor: pointer;">
             📋 View Logs &amp; PDFs
           </button>
-          <button type="button" class="btn btn-secondary" style="font-size: 12px; padding: 5px 12px;" onclick="document.getElementById('compliance-cell-action-modal')?.remove()">
+          <button type="button" id="btn-comp-action-cancel" class="btn btn-secondary" style="font-size: 12px; padding: 5px 12px; cursor: pointer;">
             Cancel
           </button>
         </div>
@@ -4796,11 +4866,21 @@ class SafetyEmailsEngine {
     `;
 
     document.body.appendChild(modal);
+    if (window.windowManager && typeof window.windowManager.bringToFront === 'function') {
+      window.windowManager.bringToFront(modal);
+    }
+
+    this._compActionEscHandler = (ev) => {
+      if (ev.key === 'Escape' || ev.key === 'Esc') {
+        this.closeComplianceCellActionModal();
+      }
+    };
+    document.addEventListener('keydown', this._compActionEscHandler);
 
     const runAction = (action) => {
       const noteVal = document.getElementById('comp-override-note')?.value.trim() || '';
       const applyDnwToSiblings = Boolean(document.getElementById('comp-override-dnw-siblings')?.checked);
-      modal.remove();
+      this.closeComplianceCellActionModal();
       this.applyComplianceCellOverride({
         jobNum: cleanJob,
         colHeader: meta.colKey,
@@ -4812,6 +4892,13 @@ class SafetyEmailsEngine {
       });
     };
 
+    document.getElementById('btn-comp-action-close-x')?.addEventListener('click', () => this.closeComplianceCellActionModal());
+    document.getElementById('btn-comp-action-cancel')?.addEventListener('click', () => this.closeComplianceCellActionModal());
+    document.getElementById('btn-comp-action-view-logs')?.addEventListener('click', () => {
+      this.closeComplianceCellActionModal();
+      this.openSafetyLogsModal();
+      this.onSearchInput(cleanJob);
+    });
     document.getElementById('btn-comp-action-received')?.addEventListener('click', () => runAction('received'));
     document.getElementById('btn-comp-action-late')?.addEventListener('click', () => runAction('late'));
     document.getElementById('btn-comp-action-nopdf')?.addEventListener('click', () => runAction('no_pdf'));
@@ -5583,7 +5670,7 @@ class SafetyEmailsEngine {
           date: r['Date Created'] || r['Date Completed'] || r['Work Date'] || r.date || '',
           jobNumber: jobNum,
           foreman: (() => {
-            const rawFm = r['Foreman'] || '';
+            const rawFm = String(r['Foreman'] || '').trim();
             if (!rawFm || /^\d{3}-\d{2}/.test(rawFm) || rawFm.toLowerCase() === 'unknown') {
               return this.lookupForemanForCrew(r['Credited To'] || jobNum) || rawFm;
             }
@@ -5616,7 +5703,7 @@ class SafetyEmailsEngine {
           date: r['Week Of'] || '',
           jobNumber: jobNum,
           foreman: (() => {
-            const rawFm = r['Foreman'] || '';
+            const rawFm = String(r['Foreman'] || '').trim();
             if (!rawFm || /^\d{3}-\d{2}/.test(rawFm) || rawFm.toLowerCase() === 'unknown') {
               return this.lookupForemanForCrew(r['Credited To'] || jobNum) || rawFm;
             }
@@ -5648,7 +5735,7 @@ class SafetyEmailsEngine {
           date: r['Report Date'] || r['Date Created'] || r['Date Completed'] || r['Date'] || '',
           jobNumber: jobNum,
           foreman: (() => {
-            const rawFm = r['Foreman'] || '';
+            const rawFm = String(r['Foreman'] || '').trim();
             if (!rawFm || /^\d{3}-\d{2}/.test(rawFm) || rawFm.toLowerCase() === 'unknown') {
               return this.lookupForemanForCrew(r['Credited To'] || jobNum) || rawFm;
             }

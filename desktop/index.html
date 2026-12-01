@@ -3072,7 +3072,7 @@
           <a id="safety-pdf-btn-gmail" href="#" target="_blank" class="btn btn-secondary" style="font-size: 11px; padding: 4px 10px; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; white-space: nowrap; flex-shrink: 0;" title="Open email thread in Gmail">
             ✉️ Open in Gmail
           </a>
-          <button class="btn btn-secondary" style="padding: 3px 8px; font-size: 13px; background: rgba(255,255,255,0.1); border: none; color: white; cursor: pointer; white-space: nowrap; flex-shrink: 0;" onclick="if (window.incidentReportsEngine && window.incidentReportsEngine.closePdfModal) window.incidentReportsEngine.closePdfModal(); else if (window.safetyComplianceEngine && window.safetyComplianceEngine.closePdfModal) window.safetyComplianceEngine.closePdfModal(); else { var m = document.getElementById('safety-pdf-modal'); if (m) { m.style.display='none'; m.classList.add('hidden'); } }">✕</button>
+          <button class="btn btn-secondary" style="padding: 3px 8px; font-size: 13px; background: rgba(255,255,255,0.1); border: none; color: white; cursor: pointer; white-space: nowrap; flex-shrink: 0;" onclick="if (window.safetyComplianceEngine && window.safetyComplianceEngine.closePdfModal) window.safetyComplianceEngine.closePdfModal(); if (window.incidentReportsEngine && window.incidentReportsEngine.closePdfModal) window.incidentReportsEngine.closePdfModal(); var m = document.getElementById('safety-pdf-modal'); if (m) { m.style.display='none'; m.classList.remove('active'); m.classList.add('hidden'); } if (window.windowManager) window.windowManager.updateBackdrop();">✕</button>
         </div>
       </div>
       <!-- Action Items & Equipment Defect Management Drawer -->

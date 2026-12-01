@@ -1361,6 +1361,9 @@ class SheetNavigator {
       }
 
       const tableData = this.db.getTable('safety_compliance');
+      if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.extractLogsFromLocalDB === 'function') {
+        window.safetyComplianceEngine.currentLogs = window.safetyComplianceEngine.extractLogsFromLocalDB();
+      }
       this.updateComplianceViewToggleUI();
       if (this.complianceViewMode === 'cards') {
         this.renderSafetyComplianceCardsView(container, countBadge, tableData);
@@ -2011,10 +2014,6 @@ class SheetNavigator {
 
     const floatingHolidaysThisWeek = this.getFloatingHolidaysForWeek(this.selectedComplianceWeek);
     const activeFloatingHoliday = floatingHolidaysThisWeek.length > 0 ? floatingHolidaysThisWeek[0] : null;
-
-    if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.extractLogsFromLocalDB === 'function') {
-      window.safetyComplianceEngine.currentLogs = window.safetyComplianceEngine.extractLogsFromLocalDB();
-    }
 
     if (floatingHolidaysThisWeek.length > 0) {
       floatingHolidaysThisWeek.forEach(fh => {

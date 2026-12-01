@@ -472,6 +472,10 @@ class WindowManager {
       this.backdropEl.classList.remove('active');
     }
   }
+
+  syncBackdrop() {
+    this.updateBackdrop();
+  }
 }
 
 // Instantiate and expose globally
