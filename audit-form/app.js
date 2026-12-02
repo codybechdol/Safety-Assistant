@@ -16,7 +16,7 @@
       icon: '🧤',
       subtitle: 'Enter each rubber glove pair assigned to your crew members.',
       hasEmployee: true,
-      idLabel: 'Glove / Item #',
+      idLabel: 'Glove #',
       idPlaceholder: 'e.g., 2045'
     },
     {
@@ -26,18 +26,18 @@
       icon: '🦺',
       subtitle: 'Enter each rubber sleeve pair assigned to your crew members.',
       hasEmployee: true,
-      idLabel: 'Sleeve / Item #',
-      idPlaceholder: 'e.g., S-1102'
+      idLabel: 'Sleeve #',
+      idPlaceholder: 'e.g., 1102'
     },
     {
       key: 'blankets',
       label: 'Blankets',
       shortLabel: 'Blankets',
       icon: '🧱',
-      subtitle: 'Enter all regular and split insulating blankets on your trucks.',
+      subtitle: 'Select Regular (B) or Split (S) and enter the blanket number.',
       hasEmployee: false,
       idLabel: 'Blanket #',
-      idPlaceholder: 'e.g., B104 or S208'
+      idPlaceholder: 'e.g., 104'
     },
     {
       key: 'macks',
@@ -47,37 +47,37 @@
       subtitle: 'Enter all mechanical jumpers (MACKs) on your crew.',
       hasEmployee: false,
       idLabel: 'MACK # (ESL ID)',
-      idPlaceholder: 'e.g., 64977789'
+      idPlaceholder: 'e.g., 6497638'
     },
     {
       key: 'hv_testers',
       label: 'HV Testers',
       shortLabel: 'HV Testers',
       icon: '⚡',
-      subtitle: 'Enter all high-voltage testers and calibration dates.',
+      subtitle: 'Enter all high-voltage testers (####-D, ####-T, or ####-D&T) and calibration dates.',
       hasEmployee: false,
-      idLabel: 'HVT # / Item #',
-      idPlaceholder: 'e.g., HVT-04'
+      idLabel: 'HV Tester #',
+      idPlaceholder: 'e.g., 2004-D'
     },
     {
       key: 'phasing_sets',
       label: 'Phasing Sets',
       shortLabel: 'Phasing Sets',
       icon: '⚡',
-      subtitle: 'Enter all phasing sets and calibration dates.',
+      subtitle: 'Enter all phasing sets (numbers only) and calibration dates.',
       hasEmployee: false,
       idLabel: 'Phasing Set #',
-      idPlaceholder: 'e.g., PS-12'
+      idPlaceholder: 'e.g., 1006'
     },
     {
       key: 'aed',
       label: 'AED',
       shortLabel: 'AED',
       icon: '🏥',
-      subtitle: 'Enter each AED unit along with pad and battery expiration dates.',
+      subtitle: 'Enter each AED unit by Serial #, pad expiration date, and whether it needs a battery.',
       hasEmployee: false,
-      idLabel: 'AED # / Item #',
-      idPlaceholder: 'e.g., AED-01'
+      idLabel: 'AED Serial #',
+      idPlaceholder: 'e.g., 4434469'
     },
     {
       key: 'grounds',
@@ -87,17 +87,17 @@
       subtitle: 'Enter overhead (OH) and underground (UG) electrical ground sets.',
       hasEmployee: false,
       idLabel: 'Serial # / Ground #',
-      idPlaceholder: 'e.g., GND-552'
+      idPlaceholder: 'e.g., OH-101 or UG15-101'
     },
     {
       key: 'hot_sticks',
       label: 'Hot Sticks',
       shortLabel: 'Hot Sticks',
       icon: '🔴',
-      subtitle: 'Enter all live-line tools (extendo, shotgun, universal, cutters, etc.).',
+      subtitle: 'Select the stick type (Shotgun, Extendo, Hot Cutters, or Universal) and enter the stick number.',
       hasEmployee: false,
-      idLabel: 'Stick # / Item #',
-      idPlaceholder: 'e.g., HS-10'
+      idLabel: 'Stick #',
+      idPlaceholder: 'e.g., 101'
     },
     {
       key: 'fire_extinguishers',
@@ -125,6 +125,27 @@
 
   const CATEGORY_MAP = {};
   CATEGORIES.forEach((c) => { CATEGORY_MAP[c.key] = c; });
+
+  const BLANKET_PREFIX_MAP = {
+    Regular: 'B',
+    Split: 'S'
+  };
+
+  const HOT_STICK_TYPES = [
+    { value: 'Shotgun', prefix: 'SH', label: 'Shotgun (SH)' },
+    { value: 'Extendo', prefix: 'EX', label: 'Extendo (EX)' },
+    { value: 'Hot Cutters', prefix: 'HC', label: 'Hot Cutters (HC)' },
+    { value: 'Universal', prefix: 'SW', label: 'Universal (SW)' }
+  ];
+
+  function getHotStickPrefix(typeVal) {
+    const found = HOT_STICK_TYPES.find((t) => t.value === typeVal);
+    return found ? found.prefix : 'SH';
+  }
+
+  function isAnyUnnumberedNA(val) {
+    return isBareUnnumberedNA(val) || extractUnnumberedNAIndex(val) !== null;
+  }
 
   // App state
   const state = {
@@ -952,11 +973,11 @@
 
         <div class="field-group">
           <label class="field-label" for="f-item-num">
-            <span>${isGlove ? 'Glove / Item #' : 'Sleeve / Item #'} <span class="field-req">*</span></span>
+            <span>${isGlove ? 'Glove #' : 'Sleeve #'} <span class="field-req">*</span></span>
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="${isGlove ? 'e.g., 2045 or NA' : 'e.g., S-1102 or NA'}"
+          <input type="text" id="f-item-num" class="field-input" placeholder="${isGlove ? 'e.g., 2045 or NA' : 'e.g., 1102 or NA'}"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
+          <div class="field-hint">Numbers only (2–4 digits) — if stamped "MP ${isGlove ? '2045' : '1102'}", enter just <strong>${isGlove ? '2045' : '1102'}</strong>. Not numbered? Type <strong>NA</strong>.</div>
         </div>
 
         <div class="field-group">
@@ -994,24 +1015,34 @@
         </div>
       `;
     } else if (catKey === 'blankets') {
-      const bType = vals.type || 'Regular';
+      const rawItem = String(vals.itemNum || '').trim();
+      let bType = vals.type || '';
+      if (!bType) {
+        bType = /^s/i.test(rawItem) ? 'Split' : 'Regular';
+      }
+      const bPrefix = BLANKET_PREFIX_MAP[bType] || 'B';
+      const isBlanketNA = isAnyUnnumberedNA(rawItem);
+      const displayBlanketNum = isBlanketNA ? rawItem : rawItem.replace(/^[bs][-\s]*/i, '');
       html = `
-        <div class="field-group">
-          <label class="field-label" for="f-item-num">
-            <span>Blanket # <span class="field-req">*</span></span>
-          </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., B104, S208, or NA"
-            value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
-        </div>
-
         <div class="field-group">
           <label class="field-label"><span>Type <span class="field-req">*</span></span></label>
           <input type="hidden" id="f-type" value="${escapeHtml(bType)}">
           <div class="segmented-group" data-seg-target="f-type">
-            <button type="button" class="seg-btn ${bType === 'Regular' ? 'active' : ''}" data-seg-val="Regular">Regular</button>
-            <button type="button" class="seg-btn ${bType === 'Split' ? 'active' : ''}" data-seg-val="Split">Split</button>
+            <button type="button" class="seg-btn ${bType === 'Regular' ? 'active' : ''}" data-seg-val="Regular">Regular (B)</button>
+            <button type="button" class="seg-btn ${bType === 'Split' ? 'active' : ''}" data-seg-val="Split">Split (S)</button>
           </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="f-item-num">
+            <span>Blanket # <span class="field-req">*</span></span>
+          </label>
+          <div class="input-prefix-wrap">
+            <span id="f-item-prefix" class="input-prefix-addon${isBlanketNA ? ' na-bypass' : ''}">${bPrefix}</span>
+            <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 104 or NA"
+              value="${escapeHtml(displayBlanketNum)}" autocapitalize="characters">
+          </div>
+          <div class="field-hint" id="f-item-prefix-hint">Prefix <strong>${bPrefix}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${bPrefix}104</strong>), or type <strong>NA</strong>.</div>
         </div>
 
         <div class="field-group">
@@ -1040,9 +1071,9 @@
           <label class="field-label" for="f-item-num">
             <span>MACK # (ESL ID) <span class="field-req">*</span></span>
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 64977789 or NA"
+          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 6497638 or NA"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
+          <div class="field-hint">Numbers only (ESL ID printed on jumper). Not numbered? Type <strong>NA</strong>.</div>
         </div>
 
         <div class="field-group">
@@ -1095,11 +1126,18 @@
       html = `
         <div class="field-group">
           <label class="field-label" for="f-item-num">
-            <span>${isHV ? 'HVT # / Item #' : 'Phasing Set #'} <span class="field-req">*</span></span>
+            <span>${isHV ? 'HV Tester #' : 'Phasing Set #'} <span class="field-req">*</span></span>
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="${isHV ? 'e.g., HVT-04 or NA' : 'e.g., PS-12 or NA'}"
+          <input type="text" id="f-item-num" class="field-input" placeholder="${isHV ? 'e.g., 2004-D, 2009-T, 2012-D&T, or NA' : 'e.g., 1006 or NA'}"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
+          ${isHV ? `
+            <div class="chip-row" data-suffix-target="f-item-num">
+              ${['-D', '-T', '-D&T'].map((s) => `<button type="button" class="quick-chip" data-suffix-val="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join('')}
+            </div>
+            <div class="field-hint">Format: <strong>####-(Letter)</strong> (e.g., <strong>2004-D</strong>, <strong>2009-T</strong>, <strong>2012-D&amp;T</strong> — drop "HV"). Not numbered? Type <strong>NA</strong>.</div>
+          ` : `
+            <div class="field-hint">Numbers only (e.g., <strong>1006</strong> — omit letters/prefixes). Not numbered? Type <strong>NA</strong>.</div>
+          `}
         </div>
 
         <div class="field-group">
@@ -1148,15 +1186,20 @@
       const aedModels = ['ZOLL AED 3', 'ZOLL AED Plus', 'Philips HeartStart', 'Cardiac Science'];
       const curModel = vals.model || 'ZOLL AED 3';
       const isCustomModel = Boolean(curModel && !aedModels.includes(curModel));
+      const aedSerialVal = vals.itemNum || vals.serialNum || '';
+      const rawNeedBat = vals.needsBattery;
+      const needBatVal = (rawNeedBat === true || String(rawNeedBat || '').trim().toLowerCase() === 'yes')
+        ? 'Yes'
+        : ((rawNeedBat === false || String(rawNeedBat || '').trim().toLowerCase() === 'no') ? 'No' : '');
 
       html = `
         <div class="field-group">
           <label class="field-label" for="f-item-num">
-            <span>AED # / Item # <span class="field-req">*</span></span>
+            <span>Serial # <span class="field-req">*</span></span>
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., AED-01 or NA"
-            value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
+          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 4434469 or NA"
+            value="${escapeHtml(aedSerialVal)}" autocapitalize="characters">
+          <div class="field-hint">Enter the AED Serial # printed on the unit (NOT the truck #). Unreadable? Type <strong>NA</strong>.</div>
         </div>
 
         <div class="field-group">
@@ -1172,15 +1215,6 @@
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="f-serial-num">
-            <span>Serial #</span>
-            <span class="field-opt">Optional</span>
-          </label>
-          <input type="text" id="f-serial-num" class="field-input" placeholder="Unit serial number"
-            value="${escapeHtml(vals.serialNum || '')}" autocapitalize="characters">
-        </div>
-
-        <div class="field-group">
           <label class="field-label" for="f-pad-exp">
             <span>Pad Expiration Date <span class="field-req">*</span></span>
           </label>
@@ -1188,14 +1222,19 @@
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="f-bat-exp">
-            <span>Battery Expiration Date</span>
-            <span class="field-opt">If printed on battery</span>
+          <label class="field-label">
+            <span>Need Battery? <span class="field-req">*</span></span>
+            <span class="field-opt">Required</span>
           </label>
-          <input type="date" id="f-bat-exp" class="field-input" value="${escapeHtml(vals.batteryExpiration || '')}">
+          <input type="hidden" id="f-needs-battery" value="${escapeHtml(needBatVal)}">
+          <div class="segmented-group" data-seg-target="f-needs-battery" role="radiogroup" aria-label="Need Battery?">
+            <button type="button" class="seg-btn ok-active ${needBatVal === 'No' ? 'active' : ''}" data-seg-val="No">${needBatVal === 'No' ? '☑' : '☐'} NO</button>
+            <button type="button" class="seg-btn warn-active ${needBatVal === 'Yes' ? 'active' : ''}" data-seg-val="Yes">${needBatVal === 'Yes' ? '☑' : '☐'} YES — Needs Battery</button>
+          </div>
+          <div class="field-hint">Required for audit completion — selecting YES adds a battery to Equipment Needs.</div>
         </div>
 
-        <div class="field-group">
+        <div class="field-group full-width">
           <label class="field-label" for="f-notes">
             <span>Notes</span>
             <span class="field-opt">Optional</span>
@@ -1210,7 +1249,7 @@
           <label class="field-label" for="f-item-num">
             <span>Serial # / Ground # <span class="field-req">*</span></span>
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., GND-552 or NA"
+          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., OH-101, UG15-101, or NA"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
           <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
         </div>
@@ -1266,37 +1305,46 @@
         </div>
       `;
     } else if (catKey === 'hot_sticks') {
-      const stickTypes = ['Extendo', 'Telescopic', 'Shotgun', 'Hot Cutters', 'Universal', 'Disconnect Stick'];
-      const curType = vals.type || 'Extendo';
-      const isCustomType = Boolean(curType && !stickTypes.includes(curType));
+      const rawItem = String(vals.itemNum || '').trim();
+      let curType = HOT_STICK_TYPES.some((t) => t.value === vals.type) ? vals.type : '';
+      if (!curType && rawItem) {
+        const pm = rawItem.match(/^(SH|EX|HC|SW)[-\s]*/i);
+        if (pm) {
+          const hit = HOT_STICK_TYPES.find((t) => t.prefix === pm[1].toUpperCase());
+          if (hit) curType = hit.value;
+        }
+      }
+      if (!curType) curType = 'Shotgun';
+      const hsPrefix = getHotStickPrefix(curType);
+      const isStickNA = isAnyUnnumberedNA(rawItem);
+      const displayStickNum = isStickNA ? rawItem : rawItem.replace(/^(SH|EX|HC|SW)[-\s]*/i, '');
 
       html = `
-        <div class="field-group">
-          <label class="field-label" for="f-item-num">
-            <span>Stick # / Item # <span class="field-req">*</span></span>
-          </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., HS-10, TEL-04, or NA"
-            value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
+        <div class="field-group full-width">
+          <label class="field-label"><span>Stick Type <span class="field-req">*</span></span></label>
+          <input type="hidden" id="f-type" value="${escapeHtml(curType)}">
+          <div class="segmented-group multi-wrap" data-seg-target="f-type">
+            ${HOT_STICK_TYPES.map((t) => `<button type="button" class="seg-btn ${curType === t.value ? 'active' : ''}" data-seg-val="${escapeHtml(t.value)}">${escapeHtml(t.label)}</button>`).join('')}
+          </div>
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="f-type-select">
-            <span>Type <span class="field-req">*</span></span>
+          <label class="field-label" for="f-item-num">
+            <span>Stick # <span class="field-req">*</span></span>
           </label>
-          <select id="f-type-select" class="field-select">
-            ${stickTypes.map((t) => `<option value="${t}" ${curType === t ? 'selected' : ''}>${t}</option>`).join('')}
-            <option value="__OTHER__" ${isCustomType ? 'selected' : ''}>Other...</option>
-          </select>
-          <input type="text" id="f-type-custom" class="field-input ${isCustomType ? '' : 'hidden'}"
-            placeholder="Enter stick type" value="${isCustomType ? escapeHtml(curType) : ''}">
+          <div class="input-prefix-wrap">
+            <span id="f-item-prefix" class="input-prefix-addon${isStickNA ? ' na-bypass' : ''}">${hsPrefix}-</span>
+            <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 101 or NA"
+              value="${escapeHtml(displayStickNum)}" autocapitalize="characters">
+          </div>
+          <div class="field-hint" id="f-item-prefix-hint">Prefix <strong>${hsPrefix}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${hsPrefix}-101</strong>), or type <strong>NA</strong>.</div>
         </div>
 
         <div class="field-group">
           <label class="field-label" for="f-length">
             <span>Length <span class="field-req">*</span></span>
           </label>
-          <input type="text" id="f-length" class="field-input" placeholder="e.g., 8', 35', 40'"
+          <input type="text" id="f-length" class="field-input" placeholder="e.g., 6', 8', 35', 40'"
             value="${escapeHtml(vals.length || '')}">
           <div class="chip-row" data-chip-target="f-length">
             ${["6'", "8'", "10'", "35'", "40'"].map((v) => `<button type="button" class="quick-chip" data-chip-val="${escapeHtml(v)}">${escapeHtml(v)}</button>`).join('')}
@@ -1305,7 +1353,7 @@
 
         ${renderDateWithNoneField('f-test-date', 'Test Date', vals.testDate)}
 
-        <div class="field-group full-width">
+        <div class="field-group">
           <label class="field-label" for="f-notes">
             <span>Notes</span>
             <span class="field-opt">Optional</span>
@@ -1569,14 +1617,35 @@
     document.querySelectorAll('.chip-row').forEach((row) => {
       const targetId = row.dataset.chipTarget;
       const targetInput = document.getElementById(targetId);
-      if (!targetInput) return;
-      row.querySelectorAll('.quick-chip').forEach((chip) => {
-        chip.addEventListener('click', () => {
-          targetInput.value = chip.dataset.chipVal || '';
-          row.querySelectorAll('.quick-chip').forEach((c) => c.classList.remove('selected'));
-          chip.classList.add('selected');
+      if (targetInput) {
+        row.querySelectorAll('.quick-chip').forEach((chip) => {
+          chip.addEventListener('click', () => {
+            targetInput.value = chip.dataset.chipVal || '';
+            row.querySelectorAll('.quick-chip').forEach((c) => c.classList.remove('selected'));
+            chip.classList.add('selected');
+          });
         });
-      });
+      }
+
+      // Quick suffix chips (e.g., HV Testers -D, -T, -D&T)
+      const suffixTargetId = row.dataset.suffixTarget;
+      const suffixInput = document.getElementById(suffixTargetId);
+      if (suffixInput) {
+        row.querySelectorAll('.quick-chip').forEach((chip) => {
+          chip.addEventListener('click', () => {
+            const suf = chip.dataset.suffixVal || '';
+            const cur = String(suffixInput.value || '').trim().replace(/^hv[\s-]*/i, '');
+            const base = cur.replace(/-(?:d&t|[a-z]+)$/i, '').replace(/[^0-9]/g, '');
+            if (base) {
+              suffixInput.value = `${base}${suf}`;
+            } else {
+              suffixInput.focus();
+            }
+            row.querySelectorAll('.quick-chip').forEach((c) => c.classList.remove('selected'));
+            chip.classList.add('selected');
+          });
+        });
+      }
     });
 
     // Cross-tab Vehicle / Job Shack quick chips
@@ -1599,7 +1668,7 @@
       });
     });
 
-    // Segmented buttons (Blanket Regular/Split, Ground OH/UG, Unit Type, Condition)
+    // Segmented buttons (Blanket Regular/Split, Hot Stick Type, AED Need Battery, Ground OH/UG, Unit Type, Condition)
     document.querySelectorAll('.segmented-group').forEach((group) => {
       const targetId = group.dataset.segTarget;
       const hiddenInput = document.getElementById(targetId);
@@ -1609,6 +1678,29 @@
           const val = btn.dataset.segVal;
           hiddenInput.value = val;
           group.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          if (catKey === 'blankets' && targetId === 'f-type') {
+            const pfx = BLANKET_PREFIX_MAP[val] || 'B';
+            const prefixEl = document.getElementById('f-item-prefix');
+            const hintEl = document.getElementById('f-item-prefix-hint');
+            if (prefixEl) prefixEl.textContent = pfx;
+            if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${pfx}104</strong>), or type <strong>NA</strong>.`;
+          }
+          if (catKey === 'hot_sticks' && targetId === 'f-type') {
+            const pfx = getHotStickPrefix(val);
+            const prefixEl = document.getElementById('f-item-prefix');
+            const hintEl = document.getElementById('f-item-prefix-hint');
+            if (prefixEl) prefixEl.textContent = `${pfx}-`;
+            if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${pfx}-101</strong>), or type <strong>NA</strong>.`;
+          }
+          if (catKey === 'aed' && targetId === 'f-needs-battery') {
+            group.querySelectorAll('.seg-btn').forEach((b) => {
+              const isSelected = b === btn;
+              const bv = b.dataset.segVal;
+              b.textContent = bv === 'Yes'
+                ? `${isSelected ? '☑' : '☐'} YES — Needs Battery`
+                : `${isSelected ? '☑' : '☐'} NO`;
+            });
+          }
           if (catKey === 'grounds' && targetId === 'f-type') {
             const sizeGrp = document.getElementById('grp-ground-size');
             const kvGrp = document.getElementById('grp-ground-kv');
@@ -1680,21 +1772,49 @@
       });
     });
 
-    // Blanket prefix auto-detect (B -> Regular, S -> Split)
-    if (catKey === 'blankets') {
+    // Auto-prefix behavior for Blankets (B/S) and Hot Sticks (SH-/EX-/HC-/SW-):
+    // If foreman types the prefix out of habit, switch Type automatically & keep only the number.
+    // If foreman types NA, visually bypass the prefix addon.
+    if (catKey === 'blankets' || catKey === 'hot_sticks') {
       const itemInput = document.getElementById('f-item-num');
       const typeHidden = document.getElementById('f-type');
+      const prefixEl = document.getElementById('f-item-prefix');
+      const hintEl = document.getElementById('f-item-prefix-hint');
       if (itemInput && typeHidden) {
         itemInput.addEventListener('input', () => {
-          const v = itemInput.value.trim().toUpperCase();
-          let detected = null;
-          if (v.startsWith('S')) detected = 'Split';
-          else if (v.startsWith('B')) detected = 'Regular';
-          if (detected) {
-            typeHidden.value = detected;
-            document.querySelectorAll('[data-seg-target="f-type"] .seg-btn').forEach((b) => {
-              b.classList.toggle('active', b.dataset.segVal === detected);
-            });
+          const raw = itemInput.value;
+          const trimmed = raw.trim();
+          if (prefixEl) {
+            prefixEl.classList.toggle('na-bypass', /^n\s*\/?\s*a/i.test(trimmed));
+          }
+          if (catKey === 'blankets') {
+            const bm = trimmed.match(/^([bs])[-\s]*(\d.*)$/i);
+            if (bm) {
+              const detected = bm[1].toUpperCase() === 'S' ? 'Split' : 'Regular';
+              const pfx = BLANKET_PREFIX_MAP[detected];
+              typeHidden.value = detected;
+              document.querySelectorAll('[data-seg-target="f-type"] .seg-btn').forEach((b) => {
+                b.classList.toggle('active', b.dataset.segVal === detected);
+              });
+              if (prefixEl) prefixEl.textContent = pfx;
+              if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${pfx}104</strong>), or type <strong>NA</strong>.`;
+              itemInput.value = bm[2];
+            }
+          } else if (catKey === 'hot_sticks') {
+            const sm = trimmed.match(/^(sh|ex|hc|sw)[-\s]*(\d.*)$/i);
+            if (sm) {
+              const pfx = sm[1].toUpperCase();
+              const hit = HOT_STICK_TYPES.find((t) => t.prefix === pfx);
+              if (hit) {
+                typeHidden.value = hit.value;
+                document.querySelectorAll('[data-seg-target="f-type"] .seg-btn').forEach((b) => {
+                  b.classList.toggle('active', b.dataset.segVal === hit.value);
+                });
+                if (prefixEl) prefixEl.textContent = `${pfx}-`;
+                if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${pfx}-101</strong>), or type <strong>NA</strong>.`;
+                itemInput.value = sm[2];
+              }
+            }
           }
         });
       }
@@ -1729,9 +1849,62 @@
 
     // Auto-number plain NA / N/A / na / n/a into NA1, NA2, NA3... if the foreman didn't add a digit
     let autoNumberedFrom = '';
+    const isUnnumberedInput = !isVehicleBased && isAnyUnnumberedNA(itemNum);
     if (!isVehicleBased && isBareUnnumberedNA(itemNum)) {
       autoNumberedFrom = itemNum;
       itemNum = getNextAutoNAId(catKey, state.editingId);
+    } else if (!isVehicleBased && !isUnnumberedInput) {
+      // Enforce strict per-category item number formats
+      if (catKey === 'gloves' || catKey === 'sleeves') {
+        const label = catKey === 'gloves' ? 'Glove' : 'Sleeve';
+        const mpMatch = itemNum.match(/^mp[\s#-]*(\d{2,4})$/i);
+        if (mpMatch) {
+          return { error: `Enter numbers only (2–4 digits) — drop the "MP" prefix (enter ${mpMatch[1]} instead of ${itemNum}).` };
+        }
+        if (!/^\d{2,4}$/.test(itemNum)) {
+          return { error: `${label} # must be 2–4 digits, numbers only (e.g., ${catKey === 'gloves' ? '96 or 2045' : '104 or 1102'} — omit "MP"), or type NA if unnumbered.` };
+        }
+      } else if (catKey === 'blankets') {
+        const bType = val('f-type') || 'Regular';
+        const bPrefix = BLANKET_PREFIX_MAP[bType] || 'B';
+        const stripped = itemNum.replace(new RegExp(`^${bPrefix}[-\\s]*`, 'i'), '');
+        if (!/^\d{1,4}$/.test(stripped)) {
+          return { error: `Blanket # must be numbers only (e.g., 104 → saves as ${bPrefix}104), or type NA if unnumbered.` };
+        }
+        itemNum = `${bPrefix}${stripped}`;
+      } else if (catKey === 'hot_sticks') {
+        const hsType = val('f-type') || 'Shotgun';
+        const hsPrefix = getHotStickPrefix(hsType);
+        const stripped = itemNum.replace(new RegExp(`^${hsPrefix}[-\\s]*`, 'i'), '');
+        if (!/^\d{1,4}$/.test(stripped)) {
+          return { error: `Stick # must be numbers only (e.g., 101 → saves as ${hsPrefix}-101), or type NA if unnumbered.` };
+        }
+        itemNum = `${hsPrefix}-${stripped}`;
+      } else if (catKey === 'hv_testers') {
+        if (/^hv[\s#-]/i.test(itemNum) || /^hv\d/i.test(itemNum)) {
+          const suggested = itemNum.replace(/^hv[\s#-]*/i, '').replace(/\s*-\s*/g, '-').toUpperCase();
+          return { error: `Omit "HV" — enter format ####-(Letter) (e.g., ${suggested || '2004-D'}, 2009-T, or 2012-D&T).` };
+        }
+        const cleanedHv = itemNum.replace(/\s+/g, '').toUpperCase();
+        if (!/^\d{2,4}-(?:D&T|[A-Z])$/.test(cleanedHv)) {
+          return { error: 'HV Tester # must follow format ####-(Letter) (e.g., 2004-D, 2009-T, or 2012-D&T — omit "HV"), or type NA if unnumbered.' };
+        }
+        itemNum = cleanedHv;
+      } else if (catKey === 'phasing_sets') {
+        if (!/^\d{1,6}$/.test(itemNum)) {
+          return { error: 'Phasing Set # must be numbers only (e.g., 1006 — omit any letters or prefixes), or type NA if unnumbered.' };
+        }
+      } else if (catKey === 'macks') {
+        if (!/^\d{4,10}$/.test(itemNum)) {
+          return { error: 'MACK # (ESL ID) must be numbers only (e.g., 6497638), or type NA if unnumbered.' };
+        }
+      } else if (catKey === 'aed') {
+        const cleanedSerial = itemNum.replace(/\s+/g, '').toUpperCase();
+        if (!/^[A-Z0-9-]{5,}$/.test(cleanedSerial)) {
+          return { error: 'Enter the full AED Serial # printed on the unit (e.g., 4434469 — not the 4-digit truck #), or type NA if unreadable.' };
+        }
+        itemNum = cleanedSerial;
+      }
     }
 
     // Check duplicate in current category (unless editing that exact entry)
@@ -1824,10 +1997,13 @@
       const model = modelSel === '__OTHER__' ? val('f-model-custom') : modelSel;
       const padExpiration = val('f-pad-exp');
       if (!padExpiration) return { error: 'Please enter the AED pad expiration date.' };
+      const needsBattery = val('f-needs-battery');
+      if (needsBattery !== 'Yes' && needsBattery !== 'No') {
+        return { error: 'Please select YES or NO for "Need Battery?".' };
+      }
       entry.model = model;
-      entry.serialNum = val('f-serial-num');
       entry.padExpiration = padExpiration;
-      entry.batteryExpiration = val('f-bat-exp');
+      entry.needsBattery = needsBattery;
     } else if (catKey === 'grounds') {
       const gType = val('f-type') || 'OH';
       const length = val('f-length');
@@ -1840,11 +2016,12 @@
       entry.length = length;
       entry.testDate = testDate;
     } else if (catKey === 'hot_sticks') {
-      const typeSel = val('f-type-select');
-      const type = typeSel === '__OTHER__' ? val('f-type-custom') : typeSel;
+      const type = val('f-type');
       const length = val('f-length');
       const testDate = readDateOrNone('f-test-date');
-      if (!type) return { error: 'Please select or enter the hot stick type.' };
+      if (!HOT_STICK_TYPES.some((t) => t.value === type)) {
+        return { error: 'Please select a stick type (Shotgun, Extendo, Hot Cutters, or Universal).' };
+      }
       if (!length) return { error: 'Please enter the hot stick length.' };
       if (!testDate) return { error: 'Please enter the test date or tap "None (No Sticker)".' };
       entry.type = type;
@@ -1920,6 +2097,7 @@
       delete nextPrefill.id;
       nextPrefill.itemNum = '';
       if (nextPrefill.serialNum) nextPrefill.serialNum = '';
+      if (nextPrefill.needsBattery !== undefined) nextPrefill.needsBattery = '';
       if (nextPrefill.reason) nextPrefill.reason = '';
       nextPrefill.notes = '';
     }
@@ -1967,9 +2145,14 @@
       pushDatePill('Cal', it.calibrationDate);
     } else if (catKey === 'aed') {
       if (it.model) pushStd(it.model);
-      if (it.serialNum) pushStd(`S/N: ${it.serialNum}`);
       if (it.padExpiration) pushStd(`Pads Exp ${formatDisplayDate(it.padExpiration)}`);
-      if (it.batteryExpiration) pushStd(`Battery Exp ${formatDisplayDate(it.batteryExpiration)}`);
+      if (it.needsBattery === 'Yes' || it.needsBattery === true) {
+        pushWarn('🔋 Needs Battery');
+      } else if (it.needsBattery === 'No' || it.needsBattery === false) {
+        pushOk('🔋 Battery OK');
+      } else {
+        pushWarn('⚠️ Need Battery? Required — Tap Edit');
+      }
     } else if (catKey === 'grounds') {
       if (it.type) pushStd(it.type);
       if (it.type === 'OH' && it.size) pushStd(it.size);
@@ -2109,9 +2292,17 @@
   // ---------------------------------------------------------------------------
   // Review & Submit Modal
   // ---------------------------------------------------------------------------
+  function getIncompleteAedEntries() {
+    return (state.draft.items.aed || []).filter((it) => {
+      const v = String(it.needsBattery ?? '').trim().toLowerCase();
+      return v !== 'yes' && v !== 'no' && it.needsBattery !== true && it.needsBattery !== false;
+    });
+  }
+
   function openReviewModal() {
     const modal = document.getElementById('review-modal');
     const body = document.getElementById('review-modal-body');
+    const confirmBtn = document.getElementById('btn-confirm-submit');
     if (!modal || !body) return;
 
     const visibleCats = getVisibleCategories();
@@ -2119,6 +2310,7 @@
     const uncheckedEmpty = visibleCats.filter((c) =>
       (state.draft.items[c.key] || []).length === 0 && !state.draft.noneConfirmed[c.key]
     );
+    const incompleteAeds = getIncompleteAedEntries();
 
     const rowsHtml = visibleCats.map((c) => {
       const cnt = (state.draft.items[c.key] || []).length;
@@ -2140,6 +2332,14 @@
       <p style="margin:0 0 10px 0;color:#475569;font-size:14.5px;">
         Confirm your counts below before submitting. Total items entered: <strong>${total}</strong>.
       </p>
+      ${incompleteAeds.length > 0 ? `
+        <div class="review-error-box">
+          <strong>Action Required Before Submitting:</strong> Please answer <strong>"Need Battery? (YES / NO)"</strong> for AED ${incompleteAeds.map((a) => `#${escapeHtml(a.itemNum || a.serialNum || '?')}`).join(', ')}.
+          <div style="margin-top:8px;">
+            <button type="button" id="btn-fix-incomplete-aed" class="btn btn-outline btn-sm">Go to AED Tab &amp; Fix</button>
+          </div>
+        </div>
+      ` : ''}
       ${uncheckedEmpty.length > 0 ? `
         <div class="review-warning-box">
           <strong>Heads up:</strong> ${uncheckedEmpty.map((c) => c.label).join(', ')} currently show 0 items and aren't marked "${isShop ? 'None in Pool' : 'None on Crew'}". You can still submit if there are none.
@@ -2159,6 +2359,21 @@
       ` : ''}
     `;
 
+    if (confirmBtn) {
+      confirmBtn.disabled = incompleteAeds.length > 0;
+    }
+
+    const fixBtn = document.getElementById('btn-fix-incomplete-aed');
+    if (fixBtn) {
+      fixBtn.addEventListener('click', () => {
+        closeReviewModal();
+        state.activeCategory = 'aed';
+        state.editingId = incompleteAeds[0].id;
+        renderActiveCategory();
+        document.getElementById('item-entry-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+
     modal.classList.remove('hidden');
   }
 
@@ -2168,6 +2383,11 @@
   }
 
   async function confirmSubmitAudit() {
+    const incompleteAeds = getIncompleteAedEntries();
+    if (incompleteAeds.length > 0) {
+      showToast('Please answer "Need Battery? (YES / NO)" for all AED entries before submitting.', 'error');
+      return;
+    }
     const submitBtn = document.getElementById('btn-confirm-submit');
     const submittedBy = (document.getElementById('f-submitted-by')?.value || state.request?.foreman_name || '').trim();
     state.draft.submittedByName = submittedBy;

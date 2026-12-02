@@ -1693,6 +1693,12 @@ END $$;`;
     return false;
   }
 
+  isAedBatteryNeeded(reported) {
+    if (!reported) return false;
+    if (reported.needsBattery === true) return true;
+    return String(reported.needsBattery || '').trim().toLowerCase() === 'yes';
+  }
+
   getRowPrimaryId(catKey, row, headers) {
     const firstH = (headers && headers[0]) || '';
     const candidates = [
@@ -2166,7 +2172,11 @@ END $$;`;
         if (repEsl) reportedNormIds.add(repEsl);
         const isUnnumbered = !cat.isVehicleBased && this.isUnnumberedPlaceholderId(rep.itemNum);
         const needsChangeoutNoDate = this.isMissingDateValue(rep.testDate) || this.isMissingDateValue(rep.calibrationDate);
-        const needsSafetyNeedPush = Boolean(cat.isVehicleBased && this.isVehicleReplacementFlagged(cat.key, rep));
+        const needsAedBatteryPush = (cat.key === 'aed' && this.isAedBatteryNeeded(rep));
+        const needsSafetyNeedPush = Boolean(
+          (cat.isVehicleBased && this.isVehicleReplacementFlagged(cat.key, rep)) ||
+          needsAedBatteryPush
+        );
         const packedFor = isPackedForDelivery ? this.getReportedPackedFor(cat.key, rep) : '';
 
         let found = null;
@@ -2223,6 +2233,7 @@ END $$;`;
             isUnnumbered,
             suggestedItemNum,
             needsChangeoutNoDate,
+            needsAedBatteryPush,
             needsSafetyNeedPush,
             packedFor,
             swapCheck,
@@ -2251,6 +2262,7 @@ END $$;`;
             itemNum: foundPid || rep.itemNum,
             isUnnumbered,
             needsChangeoutNoDate,
+            needsAedBatteryPush,
             needsSafetyNeedPush,
             packedFor,
             swapCheck,
@@ -2271,6 +2283,7 @@ END $$;`;
             itemNum: foundPid || rep.itemNum,
             isUnnumbered,
             needsChangeoutNoDate,
+            needsAedBatteryPush,
             needsSafetyNeedPush,
             packedFor,
             swapCheck,
@@ -2500,9 +2513,11 @@ END $$;`;
       discrepancy: {
         border: 'rgba(234,179,8,0.45)',
         bg: 'rgba(234,179,8,0.09)',
-        badge: item.needsSafetyNeedPush
-          ? '🚨 Replacement / Update Needed'
-          : (hasSwapIssue && item.diffs.length === 0 ? '🔄 Swaps Page Mismatch' : '🟡 Field Discrepancy'),
+        badge: item.needsAedBatteryPush
+          ? '🔋 AED Battery Needed'
+          : (item.needsSafetyNeedPush
+            ? '🚨 Replacement / Update Needed'
+            : (hasSwapIssue && item.diffs.length === 0 ? '🔄 Swaps Page Mismatch' : '🟡 Field Discrepancy')),
         color: item.needsSafetyNeedPush ? '#fca5a5' : '#fde047'
       },
       wrong_crew: { border: 'rgba(249,115,22,0.45)', bg: 'rgba(249,115,22,0.09)', badge: item.isVehicleBased ? '🚚 Vehicle Moved Crews' : (shopPool ? '🟠 Wrong Status / Location' : '🟠 Wrong Crew / Status'), color: '#fdba74' },
@@ -2514,7 +2529,7 @@ END $$;`;
           : (shopPool ? `🔴 Missing from ${shopPool.name}` : '🔴 Missing from Field'),
         color: '#fca5a5'
       },
-      new_item: { border: 'rgba(59,130,246,0.45)', bg: 'rgba(59,130,246,0.09)', badge: item.needsSafetyNeedPush ? '🚨 New Vehicle — Replacement Needed' : '🔵 Unlogged / New Item', color: item.needsSafetyNeedPush ? '#fca5a5' : '#93c5fd' }
+      new_item: { border: 'rgba(59,130,246,0.45)', bg: 'rgba(59,130,246,0.09)', badge: item.needsAedBatteryPush ? '🔋 New AED — Battery Needed' : (item.needsSafetyNeedPush ? '🚨 New Vehicle — Replacement Needed' : '🔵 Unlogged / New Item'), color: item.needsSafetyNeedPush ? '#fca5a5' : '#93c5fd' }
     }[item.bucket];
 
     let detailsHtml = '';
@@ -2526,7 +2541,7 @@ END $$;`;
               <strong>${this.escapeHtml(d.label)}:</strong> <span style="text-decoration:line-through;color:#94a3b8;">${this.escapeHtml(d.appValue)}</span> → <strong>${this.escapeHtml(d.displayReportedValue || d.reportedValue)}</strong>
             </span>
           `).join('')}
-          ${item.needsSafetyNeedPush && item.diffs.length === 0 ? `<span style="font-size:11.5px;padding:3px 8px;border-radius:6px;background:rgba(127,29,29,0.55);border:1px solid rgba(248,113,113,0.45);color:#fecaca;">Foreman requested replacement (${this.escapeHtml(item.reported?.condition || 'Needs Replacement')}${item.reported?.reason ? `: ${this.escapeHtml(item.reported.reason)}` : ''})</span>` : ''}
+          ${item.needsAedBatteryPush ? `<span style="font-size:11.5px;padding:3px 8px;border-radius:6px;background:rgba(127,29,29,0.55);border:1px solid rgba(248,113,113,0.45);color:#fecaca;">🔋 Foreman flagged AED needs replacement battery (will add to Equipment Needs)</span>` : (item.needsSafetyNeedPush && item.diffs.length === 0 ? `<span style="font-size:11.5px;padding:3px 8px;border-radius:6px;background:rgba(127,29,29,0.55);border:1px solid rgba(248,113,113,0.45);color:#fecaca;">Foreman requested replacement (${this.escapeHtml(item.reported?.condition || 'Needs Replacement')}${item.reported?.reason ? `: ${this.escapeHtml(item.reported.reason)}` : ''})</span>` : '')}
         </div>
       `;
     } else if (item.bucket === 'wrong_crew') {
@@ -2573,7 +2588,10 @@ END $$;`;
       const fmtClass = (r.itemClass !== undefined && r.itemClass !== null && String(r.itemClass).trim() !== '') ? `Class ${r.itemClass}` : '';
       const fmtTest = r.testDate ? (this.isMissingDateValue(r.testDate) ? 'Test Date: None (OVERDUE)' : `Tested ${this.toSheetDate(r.testDate)}`) : '';
       const fmtCal = r.calibrationDate ? (this.isMissingDateValue(r.calibrationDate) ? 'Cal Date: None (OVERDUE)' : `Cal ${this.toSheetDate(r.calibrationDate)}`) : '';
-      const specs = [isPackedForDelivery ? (item.packedFor ? `Packed For: ${item.packedFor}` : '') : (shopPool ? '' : r.employeeName), r.type, r.model, r.size, fmtClass, r.kv, r.length, r.condition, r.reason ? `Reason: ${r.reason}` : '', r.serialNum ? `S/N ${r.serialNum}` : '', r.eslId ? `ESL ${r.eslId}` : '', r.condition !== 'Missing' ? fmtTest : '', fmtCal, r.padExpiration ? `Pads Exp ${this.toSheetDate(r.padExpiration)}` : '', r.batteryExpiration ? `Battery Exp ${this.toSheetDate(r.batteryExpiration)}` : ''].filter(Boolean);
+      const fmtBatStatus = (r.needsBattery === 'Yes' || r.needsBattery === true)
+        ? '🔋 Needs Battery'
+        : ((r.needsBattery === 'No' || r.needsBattery === false) ? '🔋 Battery OK' : '');
+      const specs = [isPackedForDelivery ? (item.packedFor ? `Packed For: ${item.packedFor}` : '') : (shopPool ? '' : r.employeeName), r.type, r.model, r.size, fmtClass, r.kv, r.length, r.condition, r.reason ? `Reason: ${r.reason}` : '', r.serialNum ? `S/N ${r.serialNum}` : '', r.eslId ? `ESL ${r.eslId}` : '', r.condition !== 'Missing' ? fmtTest : '', fmtCal, r.padExpiration ? `Pads Exp ${this.toSheetDate(r.padExpiration)}` : '', fmtBatStatus, r.batteryExpiration ? `Battery Exp ${this.toSheetDate(r.batteryExpiration)}` : ''].filter(Boolean);
       detailsHtml = `
         <div style="margin-top: 5px; font-size: 12px; color: #bfdbfe;">
           Not found in ${this.escapeHtml(item.catLabel)} inventory. Reported specs: <strong>${this.escapeHtml(specs.join(' • ') || 'Basic entry')}</strong>
@@ -2601,7 +2619,10 @@ END $$;`;
     } else if (item.bucket === 'discrepancy') {
       let updLabel = '✅ Update App Fields';
       let updBg = '#ca8a04';
-      if (item.needsSafetyNeedPush) {
+      if (item.needsAedBatteryPush) {
+        updLabel = item.diffs.length === 0 ? '🔋 Send to Equipment Needs' : '🔋 Update & Send to Equipment Needs';
+        updBg = '#dc2626';
+      } else if (item.needsSafetyNeedPush) {
         updLabel = '🚨 Update & Send to Safety Needs';
         updBg = '#dc2626';
       } else if (hasSwapIssue && item.diffs.length === 0) {
@@ -2616,25 +2637,29 @@ END $$;`;
         <button class="btn btn-secondary" style="font-size:11.5px;padding:5px 9px;" onclick="window.equipmentAuditsEngine.dismissItem('${escKey}')">Dismiss</button>
       `;
     } else if (item.bucket === 'wrong_crew') {
-      const reassignLabel = item.needsSafetyNeedPush
-        ? '🚨 Move Vehicle & Send to Safety Needs'
-        : (item.isVehicleBased
-          ? '🚚 Update Vehicle Crew'
-          : (isPackedForDelivery
-            ? (hasSwapIssue ? '🚚 Move to Packed & Sync Swaps' : '🚚 Move to Packed For Delivery')
-            : (shopPool ? `🔄 Move to ${shopPool.name}` : '🔄 Reassign to Crew')));
+      const reassignLabel = item.needsAedBatteryPush
+        ? '🔋 Reassign & Send to Equipment Needs'
+        : (item.needsSafetyNeedPush
+          ? '🚨 Move Vehicle & Send to Safety Needs'
+          : (item.isVehicleBased
+            ? '🚚 Update Vehicle Crew'
+            : (isPackedForDelivery
+              ? (hasSwapIssue ? '🚚 Move to Packed & Sync Swaps' : '🚚 Move to Packed For Delivery')
+              : (shopPool ? `🔄 Move to ${shopPool.name}` : '🔄 Reassign to Crew'))));
       actionsHtml = `
         <button class="btn btn-primary admin-only-control" style="font-size:11.5px;padding:5px 10px;background:${item.needsSafetyNeedPush ? '#dc2626' : '#ea580c'};border:none;" onclick="window.equipmentAuditsEngine.applyReassignToCrew('${escKey}')">${this.escapeHtml(reassignLabel)}</button>
         <button class="btn btn-secondary" style="font-size:11.5px;padding:5px 9px;" onclick="window.equipmentAuditsEngine.dismissItem('${escKey}')">Dismiss</button>
       `;
     } else if (item.bucket === 'new_item') {
-      const addLabel = item.needsSafetyNeedPush
-        ? '🚨 Add & Send to Safety Needs'
-        : (item.isUnnumbered && item.suggestedItemNum
-          ? (shopPool ? `➕ Add as #${item.suggestedItemNum} (${shopPool.name})` : `➕ Add as #${item.suggestedItemNum}`)
-          : (isPackedForDelivery
-            ? '➕ Add to Packed & Sync Swaps'
-            : (shopPool ? `➕ Add to ${shopPool.name}` : '➕ Add to Inventory')));
+      const addLabel = item.needsAedBatteryPush
+        ? '🔋 Add & Send to Equipment Needs'
+        : (item.needsSafetyNeedPush
+          ? '🚨 Add & Send to Safety Needs'
+          : (item.isUnnumbered && item.suggestedItemNum
+            ? (shopPool ? `➕ Add as #${item.suggestedItemNum} (${shopPool.name})` : `➕ Add as #${item.suggestedItemNum}`)
+            : (isPackedForDelivery
+              ? '➕ Add to Packed & Sync Swaps'
+              : (shopPool ? `➕ Add to ${shopPool.name}` : '➕ Add to Inventory'))));
       actionsHtml = `
         <button class="btn btn-primary admin-only-control" style="font-size:11.5px;padding:5px 10px;background:${item.needsSafetyNeedPush ? '#dc2626' : '#2563eb'};border:none;" onclick="window.equipmentAuditsEngine.applyAddNewItem('${escKey}')">${this.escapeHtml(addLabel)}</button>
         <button class="btn btn-secondary" style="font-size:11.5px;padding:5px 9px;" onclick="window.equipmentAuditsEngine.dismissItem('${escKey}')">Dismiss</button>
@@ -2664,9 +2689,11 @@ END $$;`;
     const noDateBadgeHtml = item.needsChangeoutNoDate
       ? `<span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:rgba(220,38,38,0.22);border:1px solid rgba(248,113,113,0.55);color:#fecaca;">⚠️ No Test/Cal Sticker — Out of Date (Needs Changeout)</span>`
       : '';
-    const replacementBadgeHtml = item.needsSafetyNeedPush
-      ? `<span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:rgba(220,38,38,0.26);border:1px solid rgba(248,113,113,0.6);color:#fecaca;">🚨 Replacement Request → Safety Equipment Needs</span>`
-      : '';
+    const replacementBadgeHtml = item.needsAedBatteryPush
+      ? `<span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:rgba(220,38,38,0.26);border:1px solid rgba(248,113,113,0.6);color:#fecaca;">🔋 Needs Battery → Equipment Needs</span>`
+      : (item.needsSafetyNeedPush
+        ? `<span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:rgba(220,38,38,0.26);border:1px solid rgba(248,113,113,0.6);color:#fecaca;">🚨 Replacement Request → Safety Equipment Needs</span>`
+        : '');
     const itemDisplayId = item.isVehicleBased
       ? (/^job\s*shack/i.test(String(item.itemNum || '')) ? `🏠 ${item.itemNum}` : `Unit ${item.itemNum}`)
       : `#${item.itemNum}`;
@@ -2806,51 +2833,83 @@ END $$;`;
 
   async pushReplacementToSafetyEquipmentNeeds(catKey, req, reported, canonicalVehNum) {
     if (!this.db || !reported) return false;
+    const isAed = catKey === 'aed';
     const isFireExt = catKey === 'fire_extinguishers';
-    const equipType = isFireExt ? 'Fire Extinguisher' : 'First Aid Kit';
-    const vehClean = String(canonicalVehNum || reported.itemNum || '').trim();
+    const equipType = isAed ? 'AED' : (isFireExt ? 'Fire Extinguisher' : 'First Aid Kit');
+    const idClean = String(canonicalVehNum || reported.itemNum || reported.serialNum || '').trim();
     const jobNum = String(req.job_number || '').trim();
     const todayMdy = this.getLocalTodayMdy();
 
-    // Avoid inserting a duplicate open Safety Equipment Needs row for the same vehicle + equipment type + job
+    // Avoid inserting a duplicate open Safety Equipment Needs row
     const needsTable = this.db.getTable('safety_equipment_needs');
     const existingRows = (needsTable && Array.isArray(needsTable.rows)) ? needsTable.rows : [];
-    const vehNorm = this.normVehicleId(vehClean);
+    const idNorm = isAed ? this.normId(idClean) : this.normVehicleId(idClean);
     const alreadyOpen = existingRows.some((r) => {
       const st = String(r['Status'] || '').trim().toLowerCase();
       if (st.includes('complete') || st.includes('resolved') || st.includes('closed')) return false;
-      const rVeh = this.normVehicleId(r['Vehicle Number'] || r['Vehicle #'] || r['Truck'] || r['Unit'] || '');
       const rType = String(r['Equipment Type'] || r['Item Type'] || '').trim().toLowerCase();
-      return vehNorm && rVeh === vehNorm && rType === equipType.toLowerCase();
+      if (rType !== equipType.toLowerCase()) return false;
+      if (isAed) {
+        const descBlob = `${r['Issue Description'] || ''} ${r['Notes'] || ''}`.toLowerCase();
+        if (!descBlob.includes('battery')) return false;
+        if (idNorm && descBlob.replace(/\s+/g, '').includes(idNorm)) return true;
+        const rJob = String(r['Job Number'] || r['Job #'] || '').trim().toLowerCase();
+        return !idNorm && jobNum && rJob === jobNum.toLowerCase();
+      }
+      const rVeh = this.normVehicleId(r['Vehicle Number'] || r['Vehicle #'] || r['Truck'] || r['Unit'] || '');
+      return idNorm && rVeh === idNorm;
     });
     if (alreadyOpen) return false;
 
-    const cond = reported.condition || (isFireExt ? 'Needs Replacement' : 'Needs Replacement');
-    const sizeTxt = (isFireExt && reported.size) ? ` (${reported.size})` : '';
-    const reasonParts = [];
-    if (reported.reason) reasonParts.push(reported.reason);
-    if (isFireExt && this.isMissingDateValue(reported.testDate) && cond !== 'Missing') {
-      reasonParts.push('No Test Sticker (OVERDUE)');
-    }
-    if (reported.notes) reasonParts.push(reported.notes);
-    const detailStr = reasonParts.join(' • ');
-    const issueDesc = `${cond}${sizeTxt}${detailStr ? ` — ${detailStr}` : ''}`;
+    let needRow;
+    if (isAed) {
+      const modelTxt = reported.model ? ` (${reported.model})` : '';
+      const noteExtra = reported.notes ? ` • Note: ${reported.notes}` : '';
+      const aedLabel = idClean ? `AED #${idClean}${modelTxt}` : `AED${modelTxt}`;
+      needRow = {
+        'Report Date': todayMdy,
+        'Received Date': todayMdy,
+        'Job Number': jobNum,
+        'Foreman': req.foreman_name || '',
+        'Location': req.location || 'Helena',
+        'Vehicle Number': '',
+        'Equipment Type': 'AED',
+        'Issue Description': 'Needs AED Battery',
+        'Notes': `${aedLabel} needs replacement battery${noteExtra} (Equipment Audit: ${req.campaign_name || 'Crew Audit'})`,
+        'Status': 'Needs Attention',
+        'Report Type': 'Equipment Audit'
+      };
+    } else {
+      const cond = reported.condition || 'Needs Replacement';
+      const sizeTxt = (isFireExt && reported.size) ? ` (${reported.size})` : '';
+      const reasonParts = [];
+      if (reported.reason) reasonParts.push(reported.reason);
+      if (isFireExt && this.isMissingDateValue(reported.testDate) && cond !== 'Missing') {
+        reasonParts.push('No Test Sticker (OVERDUE)');
+      }
+      if (reported.notes) reasonParts.push(reported.notes);
+      const detailStr = reasonParts.join(' • ');
+      const issueDesc = `${cond}${sizeTxt}${detailStr ? ` — ${detailStr}` : ''}`;
 
-    const needRow = {
-      'Report Date': todayMdy,
-      'Received Date': todayMdy,
-      'Job Number': jobNum,
-      'Foreman': req.foreman_name || '',
-      'Location': req.location || 'Helena',
-      'Vehicle Number': vehClean,
-      'Equipment Type': equipType,
-      'Issue Description': issueDesc,
-      'Notes': `${issueDesc} (Equipment Audit: ${req.campaign_name || 'Crew Audit'})`,
-      'Status': 'Needs Attention',
-      'Report Type': 'Equipment Audit'
-    };
+      needRow = {
+        'Report Date': todayMdy,
+        'Received Date': todayMdy,
+        'Job Number': jobNum,
+        'Foreman': req.foreman_name || '',
+        'Location': req.location || 'Helena',
+        'Vehicle Number': idClean,
+        'Equipment Type': equipType,
+        'Issue Description': issueDesc,
+        'Notes': `${issueDesc} (Equipment Audit: ${req.campaign_name || 'Crew Audit'})`,
+        'Status': 'Needs Attention',
+        'Report Type': 'Equipment Audit'
+      };
+    }
 
     await this.db.addRow('safety_equipment_needs', needRow, `Equipment Audit (${req.foreman_name})`);
+    if (typeof window !== 'undefined' && window.tripPlanner && typeof window.tripPlanner.renderEquipmentNeedsList === 'function') {
+      window.tripPlanner.renderEquipmentNeedsList();
+    }
     return true;
   }
 
@@ -3409,9 +3468,12 @@ END $$;`;
     } else if (item.catKey === 'aed') {
       newRow['AED'] = finalItemNum;
       newRow['Model'] = r.model || 'ZOLL AED 3';
-      newRow['Serial #'] = r.serialNum || '';
+      newRow['Serial #'] = r.serialNum || finalItemNum;
       newRow['Pad Expiration'] = padExpMdy;
-      newRow['Battery Expiration'] = batExpMdy;
+      if (batExpMdy) newRow['Battery Expiration'] = batExpMdy;
+      if (this.isAedBatteryNeeded(r) && !/battery/i.test(String(newRow['Notes'] || ''))) {
+        newRow['Notes'] = newRow['Notes'] ? `${newRow['Notes']} — Needs Battery` : 'Needs Battery';
+      }
     } else if (item.catKey === 'grounds') {
       newRow['Serial #'] = finalItemNum;
       newRow['Type'] = r.type || 'OH';
@@ -3507,6 +3569,23 @@ END $$;`;
     const auditorNotes = (document.getElementById('eq-audit-auditor-notes')?.value || '').trim();
     const nowIso = new Date().toISOString();
 
+    // Ensure any non-dismissed AED battery needs flagged YES are pushed to Equipment Needs before archiving
+    const sub = this.submissionsByReqId.get(requestId);
+    const appliedList = Array.isArray(sub?.applied_actions) ? sub.applied_actions : [];
+    const appliedByKey = new Map(appliedList.map((a) => [a.key, a]));
+    let autoPushedBatteries = 0;
+    for (const r of rec.results) {
+      if (!r.needsAedBatteryPush) continue;
+      const existingAct = appliedByKey.get(r.key);
+      if (existingAct && /dismiss/i.test(String(existingAct.label || ''))) continue;
+      try {
+        const pushed = await this.pushReplacementToSafetyEquipmentNeeds('aed', rec.req, r.reported, r.itemNum);
+        if (pushed) autoPushedBatteries++;
+      } catch (err) {
+        console.warn('[EquipmentAudits] Auto-push AED battery need failed:', err);
+      }
+    }
+
     const summarySnapshot = {
       counts: rec.counts,
       items: rec.results.map((r) => ({
@@ -3541,7 +3620,7 @@ END $$;`;
           body: { status: 'archived', updated_at: nowIso }
         })
       ]);
-      this.toast('✅ Audit completed and saved to Audit Archive!', 'success');
+      this.toast(`✅ Audit completed and saved to Audit Archive!${autoPushedBatteries > 0 ? ` (+${autoPushedBatteries} AED battery ${autoPushedBatteries === 1 ? 'need' : 'needs'} added to Equipment Needs)` : ''}`, 'success');
       this.activeReviewRequestId = null;
       this.archiveViewingId = requestId;
       this.activeTab = 'archive';
