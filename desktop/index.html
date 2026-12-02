@@ -692,6 +692,9 @@
             <button class="btn btn-secondary" id="btn-cpr-roster-training" style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;" onclick="window.cprRosterEngine.openCprRosterModal()" title="Generate and export Red Cross CPR & 1st Aid roster CSV">
               <span>🚑</span> Red Cross CPR CSV
             </button>
+            <button class="btn btn-secondary" id="btn-rebuild-dec-makeups" style="font-size: 12px; font-weight: 700; color: #fbbf24; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); display: flex; align-items: center; gap: 6px;" onclick="window.sheetNavigator.rebuildDecemberMakeups()" title="Rebuild December makeup rows from missed Jan–Nov trainings for active crews">
+              <span>🗓️</span> Rebuild Dec Makeups
+            </button>
             <button class="btn btn-primary" id="btn-sync-attendees" style="font-size: 12px; font-weight: 700; background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%); border: none; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 6px rgba(99, 102, 241, 0.3);" onclick="window.sheetNavigator.syncAttendees()" title="Synchronize training attendees with active crew rosters">
               <span>🔄</span> Sync Attendees
             </button>
@@ -926,6 +929,10 @@
                 <button class="btn btn-secondary active" id="btn-filter-train-pending" style="flex: 1; padding: 3px 6px; font-size: 10px; font-weight: 700;" onclick="window.tripPlanner.setTrainingFilter('pending')">⏳ Pending</button>
                 <button class="btn btn-secondary" id="btn-filter-train-all" style="flex: 1; padding: 3px 6px; font-size: 10px;" onclick="window.tripPlanner.setTrainingFilter('all')">🌐 All</button>
                 <button class="btn btn-secondary" id="btn-filter-train-completed" style="flex: 1; padding: 3px 6px; font-size: 10px;" onclick="window.tripPlanner.setTrainingFilter('completed')">✅ Done</button>
+              </div>
+              <div id="training-december-makeup-banner" style="display: none; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 10px; color: #fde68a; align-items: center; justify-content: space-between; gap: 6px;">
+                <span style="line-height: 1.3;"><strong>🗓️ Makeup Month:</strong> Missed Jan–Nov trainings for active crews.</span>
+                <button type="button" class="btn btn-secondary" style="padding: 2px 7px; font-size: 9.5px; font-weight: 700; color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); white-space: nowrap; cursor: pointer;" onclick="window.sheetNavigator && window.sheetNavigator.rebuildDecemberMakeups(true)" title="Rebuild December makeup list from Jan–Nov records">🔄 Refresh</button>
               </div>
             </div>
             <div id="training-needs-list" style="flex: 1; padding: 12px; overflow-y: auto;"></div>

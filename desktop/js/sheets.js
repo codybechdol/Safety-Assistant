@@ -7674,7 +7674,7 @@ class SheetNavigator {
     // Auto-complete status if currently Scheduled or Pending
     const curStatus = String(tableRow[statusHeader] || '').trim().toLowerCase();
     if (newDateStr && curStatus !== 'complete' && curStatus !== 'completed') {
-      const oldStatus = tableRow[statusHeader] || 'Scheduled';
+      const oldStatus = tableRow[statusHeader] || 'Pending';
       tableRow[statusHeader] = 'Complete';
       if (tableData.rawGrid && tableData.rawGrid[rowIdx - 1] && statusColIdx !== -1) {
         tableData.rawGrid[rowIdx - 1][statusColIdx] = 'Complete';
@@ -7700,8 +7700,18 @@ class SheetNavigator {
       }
     }
 
+    // Two-way sync: completing a December makeup marks its original month row Complete;
+    // completing an original month row removes any uncompleted December makeup row for that month/crew.
+    if (newDateStr) {
+      await this.syncTrainingCompletionAcrossMonths(tableRow, newDateStr);
+    }
+
     if (typeof this.db.schedulePersistSnapshot === 'function') {
       this.db.schedulePersistSnapshot(this.db.snapshot, 300);
+    }
+
+    if (window.tripPlanner && typeof window.tripPlanner.renderTrainingNeedsList === 'function') {
+      window.tripPlanner.renderTrainingNeedsList();
     }
 
     td.style.transition = 'background-color 0.2s ease';
@@ -7709,12 +7719,674 @@ class SheetNavigator {
     setTimeout(() => { td.style.backgroundColor = ''; }, 450);
   }
 
-  reconcileTrainingTrackingLocal() {
-    if (!this.db) return { updatedLeads: 0, updatedAttendees: 0, updatedSizes: 0 };
+  /**
+   * Builds bidirectional FY transition alias maps (oldJob -> newJob and newJob -> Set(oldJobs))
+   * from config, localStorage, employee_history FY transitions, and verified FY26->FY27 defaults.
+   */
+  getTrainingAliasMap() {
+    const forward = {
+      '001-26': '001-27', '002-26': '002-27', '005-26': '005-27',
+      '059-26': '008-27', '009-26': '009-27', '010-26': '010-27',
+      '011-26': '011-27', '055-26': '012-27', '013-26': '013-27',
+      '053-26': '014-27', '015-26': '015-27', '016-26': '016-27',
+      '017-26': '017-27', '018-26': '018-27', '019-26': '019-27',
+      '020-26': '020-27', '021-26': '021-27', '022-26': '022-27',
+      '043-26': '023-27', '040-26': '024-27', '058-26': '025-27',
+      '049-26': '026-27', '027-26': '027-27', '028-26': '028-27',
+      '029-26': '029-27', '051-26': '030-27', '042-26': '007-27',
+      '042-27': '007-27', '031-26': '031-27'
+    };
+
+    // Dynamically enrich from employee_history 10/01 FY transition entries
+    try {
+      const histTable = this.db ? this.db.getTable('employee_history') : null;
+      if (histTable && Array.isArray(histTable.rows)) {
+        const pairCounts = {};
+        histTable.rows.forEach(r => {
+          const dt = String(r['Date'] || '').trim();
+          const notes = String(r['Notes'] || '');
+          if (!dt.startsWith('10/01/') || !notes.includes('→')) return;
+          const m = notes.match(/Job#:\s*(\d{3}-\d{2})(?:\.\d+)?\s*→\s*(\d{3}-\d{2})/);
+          if (m && m[1] !== m[2]) {
+            const key = `${m[1]}|${m[2]}`;
+            pairCounts[key] = (pairCounts[key] || 0) + 1;
+          }
+        });
+        Object.entries(pairCounts).forEach(([k, cnt]) => {
+          if (cnt >= 2) {
+            const [oldJ, newJ] = k.split('|');
+            if (!forward[oldJ]) forward[oldJ] = newJ;
+          }
+        });
+      }
+    } catch { /* ignore */ }
+
+    try {
+      const cfgMap = (this.db && this.db.snapshot && this.db.snapshot.configs && this.db.snapshot.configs['FY_TRANSITION_ALIAS_MAP']) || {};
+      Object.entries(cfgMap).forEach(([k, v]) => {
+        if (k && v && k !== v) forward[String(k).trim()] = String(v).trim();
+      });
+    } catch { /* ignore */ }
+
+    try {
+      const lsMap = JSON.parse(localStorage.getItem('FY_TRANSITION_ALIAS_MAP') || '{}');
+      Object.entries(lsMap).forEach(([k, v]) => {
+        if (k && v && k !== v) forward[String(k).trim()] = String(v).trim();
+      });
+    } catch { /* ignore */ }
+
+    // Resolve transitive chains (e.g. 042-26 -> 042-27 -> 007-27)
+    const resolveTarget = (job) => {
+      let cur = job;
+      const seen = new Set([cur]);
+      while (forward[cur] && !seen.has(forward[cur])) {
+        cur = forward[cur];
+        seen.add(cur);
+      }
+      return cur;
+    };
+
+    const canonicalForward = {};
+    const reverse = {};
+    Object.keys(forward).forEach(oldJ => {
+      const target = resolveTarget(oldJ);
+      canonicalForward[oldJ] = target;
+      if (!reverse[target]) reverse[target] = new Set();
+      reverse[target].add(oldJ);
+    });
+
+    // Ensure snapshot configs & localStorage have the merged FY alias map so all modules stay consistent
+    try {
+      if (this.db && this.db.snapshot) {
+        if (!this.db.snapshot.configs) this.db.snapshot.configs = {};
+        const curCfg = this.db.snapshot.configs['FY_TRANSITION_ALIAS_MAP'];
+        if (!curCfg || Object.keys(curCfg).length < Object.keys(canonicalForward).length) {
+          this.db.snapshot.configs['FY_TRANSITION_ALIAS_MAP'] = { ...canonicalForward };
+        }
+      }
+      if (typeof localStorage !== 'undefined') {
+        const curLs = JSON.parse(localStorage.getItem('FY_TRANSITION_ALIAS_MAP') || '{}');
+        if (Object.keys(curLs).length < Object.keys(canonicalForward).length) {
+          localStorage.setItem('FY_TRANSITION_ALIAS_MAP', JSON.stringify(canonicalForward));
+        }
+      }
+    } catch { /* ignore */ }
+
+    return { forward: canonicalForward, reverse };
+  }
+
+  /**
+   * Parses MM/DD/YYYY or YYYY-MM-DD dates defensively, correcting 5-digit year typos (e.g. 06/05/20256 -> 06/05/2026).
+   */
+  parseTrainingDateSafe(dateStr) {
+    const raw = String(dateStr || '').trim();
+    if (!raw || raw === '-' || raw === '—') return null;
+
+    let year = 0, month = 0, day = 0;
+    const slash = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,5})$/);
+    if (slash) {
+      month = parseInt(slash[1], 10);
+      day = parseInt(slash[2], 10);
+      let yStr = slash[3];
+      if (yStr.length === 2) yStr = '20' + yStr;
+      else if (yStr.length === 5 && yStr.startsWith('202')) yStr = yStr.slice(0, 3) + yStr.slice(-1);
+      year = parseInt(yStr, 10);
+    } else {
+      const iso = raw.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+      if (iso) {
+        year = parseInt(iso[1], 10);
+        month = parseInt(iso[2], 10);
+        day = parseInt(iso[3], 10);
+      }
+    }
+
+    if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return { year, month, day };
+  }
+
+  /**
+   * Converts a month name (or "Month: Topic" prefix) to 1-12, or 0 if unrecognized.
+   */
+  getTrainingMonthNumber(monthOrTopic) {
+    const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+    const s = String(monthOrTopic || '').trim().toLowerCase();
+    if (!s) return 0;
+    const directIdx = months.indexOf(s);
+    if (directIdx !== -1) return directIdx + 1;
+    const prefixMatch = s.match(/^(january|february|march|april|may|june|july|august|september|october|november|december)\b/);
+    if (prefixMatch) return months.indexOf(prefixMatch[1]) + 1;
+    return 0;
+  }
+
+  /**
+   * Two-way sync when a training row is marked complete:
+   * 1) If it's a December makeup row (e.g. "November: ..."), mark the underlying original month row Complete too.
+   * 2) If it's a Jan–Nov row, remove any uncompleted pending December makeup row for that crew + month.
+   */
+  async syncTrainingCompletionAcrossMonths(completedRow, dateStr) {
+    if (!this.db || !completedRow) return;
+    const tt = this.db.getTable('training_tracking');
+    if (!tt || !Array.isArray(tt.rows)) return;
+
+    const { forward, reverse } = this.getTrainingAliasMap();
+    const rowMonth = String(completedRow['Month'] || '').trim();
+    const rowMonthLower = rowMonth.toLowerCase();
+    const rowCrew = String(completedRow['Crew #'] || completedRow['Crew'] || completedRow['Job Number'] || '').trim();
+    const rowTopic = String(completedRow['Training Topic'] || completedRow['Topic'] || '').trim();
+    if (!rowCrew) return;
+
+    const canonCrew = forward[rowCrew] || rowCrew;
+    const crewEquiv = new Set([rowCrew, canonCrew]);
+    if (reverse[canonCrew]) reverse[canonCrew].forEach(c => crewEquiv.add(c));
+    if (reverse[rowCrew]) reverse[rowCrew].forEach(c => crewEquiv.add(c));
+
+    const headers = tt.headers || ['Month', 'Training Topic', 'Crew #', 'Crew Lead', 'Crew Size', 'Completion Date', 'Attendees', 'Hours', 'Trainer', 'Status', 'Notes'];
+    const dateColIdx = headers.findIndex(h => /completion|date completed/i.test(h));
+    const statusColIdx = headers.findIndex(h => /^status$|^training status$/i.test(h));
+    const dateHeader = dateColIdx !== -1 ? headers[dateColIdx] : 'Completion Date';
+    const statusHeader = statusColIdx !== -1 ? headers[statusColIdx] : 'Status';
+
+    if (rowMonthLower === 'december') {
+      // Extract original month from topic ("October: Back Feed...") or notes ("Makeup training from October")
+      let origMonthNum = this.getTrainingMonthNumber(rowTopic);
+      if (!origMonthNum) {
+        const noteMatch = String(completedRow['Notes'] || '').match(/from\s+(january|february|march|april|may|june|july|august|september|october|november)/i);
+        if (noteMatch) origMonthNum = this.getTrainingMonthNumber(noteMatch[1]);
+      }
+      if (!origMonthNum || origMonthNum === 12) return;
+
+      for (const r of tt.rows) {
+        if (r === completedRow) continue;
+        const mNum = this.getTrainingMonthNumber(r['Month']);
+        if (mNum !== origMonthNum) continue;
+        const rCrew = String(r['Crew #'] || r['Crew'] || r['Job Number'] || '').trim();
+        if (!crewEquiv.has(rCrew) && !crewEquiv.has(forward[rCrew] || rCrew)) continue;
+
+        const rStat = String(r[statusHeader] || r['Status'] || '').trim().toLowerCase();
+        const rDate = String(r[dateHeader] || r['Completion Date'] || '').trim();
+        if (rStat === 'complete' || rStat === 'completed' || rStat === 'done' || rStat === 'n/a') continue;
+
+        const rIdx = r._rowIdx || (tt.rows.indexOf(r) + 2);
+        const oldStat = r[statusHeader] || '';
+        const oldDate = rDate;
+        r[statusHeader] = 'Complete';
+        r['Status'] = 'Complete';
+        if (dateStr) {
+          r[dateHeader] = dateStr;
+          r['Completion Date'] = dateStr;
+        }
+        if (tt.rawGrid && tt.rawGrid[rIdx - 1]) {
+          if (statusColIdx !== -1) tt.rawGrid[rIdx - 1][statusColIdx] = 'Complete';
+          if (dateStr && dateColIdx !== -1) tt.rawGrid[rIdx - 1][dateColIdx] = dateStr;
+        }
+        const ident = `${r['Month'] || ''} | ${rCrew} | ${r['Training Topic'] || ''}`;
+        await this.db.addMutation({
+          action: 'UPDATE_CELL',
+          sheetName: 'Training Tracking',
+          row: rIdx,
+          col: statusColIdx !== -1 ? statusColIdx + 1 : 10,
+          header: statusHeader,
+          itemIdentifier: ident,
+          oldValue: oldStat,
+          value: 'Complete'
+        });
+        if (dateStr) {
+          await this.db.addMutation({
+            action: 'UPDATE_CELL',
+            sheetName: 'Training Tracking',
+            row: rIdx,
+            col: dateColIdx !== -1 ? dateColIdx + 1 : 6,
+            header: dateHeader,
+            itemIdentifier: ident,
+            oldValue: oldDate,
+            value: dateStr
+          });
+        }
+      }
+    } else {
+      // Original month (Jan-Nov) completed -> remove any still-pending December makeup row for this crew + month
+      const origMonthNum = this.getTrainingMonthNumber(rowMonth);
+      if (!origMonthNum || origMonthNum === 12) return;
+
+      const beforeLen = tt.rows.length;
+      tt.rows = tt.rows.filter(r => {
+        if (String(r['Month'] || '').trim().toLowerCase() !== 'december') return true;
+        const rStat = String(r[statusHeader] || r['Status'] || '').trim().toLowerCase();
+        const rDate = String(r[dateHeader] || r['Completion Date'] || '').trim();
+        const isComp = rStat === 'complete' || rStat === 'completed' || rStat === 'done' || rStat === 'n/a' || Boolean(rDate && rDate !== '-' && rDate !== '—');
+        if (isComp) return true;
+
+        const rCrew = String(r['Crew #'] || r['Crew'] || r['Job Number'] || '').trim();
+        if (!crewEquiv.has(rCrew) && !crewEquiv.has(forward[rCrew] || rCrew)) return true;
+
+        let decOrigMonth = this.getTrainingMonthNumber(r['Training Topic'] || r['Topic']);
+        if (!decOrigMonth) {
+          const noteMatch = String(r['Notes'] || '').match(/from\s+(january|february|march|april|may|june|july|august|september|october|november)/i);
+          if (noteMatch) decOrigMonth = this.getTrainingMonthNumber(noteMatch[1]);
+        }
+        return decOrigMonth !== origMonthNum;
+      });
+
+      if (tt.rows.length !== beforeLen) {
+        tt.rows.forEach((r, idx) => { r._rowIdx = idx + 2; });
+        tt.rowCount = tt.rows.length;
+        if (tt.headers && tt.rawGrid) {
+          tt.rawGrid = [tt.headers];
+          tt.rows.forEach(r => {
+            tt.rawGrid.push(tt.headers.map(h => r[h] !== undefined ? r[h] : ''));
+          });
+          tt.maxRows = tt.rawGrid.length;
+        }
+        await this.db.addMutation({
+          type: 'REPLACE_TABLE_DATA',
+          action: 'REPLACE_TABLE_DATA',
+          table: 'training_tracking',
+          tableKey: 'training_tracking',
+          sheetName: 'Training Tracking',
+          rows: tt.rows,
+          rawGrid: tt.rawGrid,
+          data: tt.rows,
+          headers: tt.headers,
+          timestamp: new Date().toISOString()
+        });
+      }
+    }
+  }
+
+  /**
+   * Rebuilds December makeup training rows in Training Tracking based on:
+   * - Active crews in Job Tracking (excluding 002-, 005-, On Hold/Completed, and 0-employee secondary jobs)
+   * - Whether each crew was active during each past month Jan..(currentMonth-1) (using Job Tracking Start Date with <=20th cutoff)
+   * - Crew-level completion across the crew's current Job # and FY26->FY27 alias chain
+   * - Preserves all completed/N/A December rows and active Trip Planner schedules
+   * - Never emits Size=0 makeup rows
+   */
+  rebuildDecemberMakeupsLocal(options = {}) {
+    if (!this.db) return { added: 0, removed: 0, preservedCompleted: 0, statusFixed: 0, totalDecemberPending: 0, changed: false };
     const tt = this.db.getTable('training_tracking');
     const jt = this.db.getTable('job_tracking');
     const emp = this.db.getTable('employees');
-    if (!tt || !jt || !emp) return { updatedLeads: 0, updatedAttendees: 0, updatedSizes: 0 };
+    const sc = this.db.getTable('safety_compliance');
+    if (!tt || !jt || !emp) return { added: 0, removed: 0, preservedCompleted: 0, statusFixed: 0, totalDecemberPending: 0, changed: false };
+
+    const now = new Date();
+    const currentYear = options.currentYear || now.getFullYear();
+    const currentMonth = options.currentMonth || (now.getMonth() + 1); // 1-12
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const defaultCurriculum = {
+      1: { month: 'January', topic: 'Respectful Workplace – Anti Harassment Training', hours: '2' },
+      2: { month: 'February', topic: "Job Briefings/ JHA's/ Emergency Action Plans", hours: '2' },
+      3: { month: 'March', topic: 'OSHA ET&D 10 HR Refresher 1st Quarter', hours: '10' },
+      4: { month: 'April', topic: 'Trenching & Shoring / Haz-Com Awareness', hours: '2' },
+      5: { month: 'May', topic: 'Heat Stress & Wildfire Smoke', hours: '2' },
+      6: { month: 'June', topic: 'OSHA ET&D 10 HR Refresher 2nd Quarter', hours: '10' },
+      7: { month: 'July', topic: 'Rescue', hours: '2' },
+      8: { month: 'August', topic: 'Rescue', hours: '2' },
+      9: { month: 'September', topic: 'OSHA ET&D 10 HR Refresher 3rd Quarter', hours: '10' },
+      10: { month: 'October', topic: 'Back Feed / Winter Driving', hours: '2' },
+      11: { month: 'November', topic: 'OSHA ET&D 10 HR Refresher 4th Quarter', hours: '10' }
+    };
+
+    const { forward: aliasMap, reverse: revAlias } = this.getTrainingAliasMap();
+    const EXCLUDED_PREFIXES = ['002-', '005-'];
+
+    // 1. Build active employee rosters per base crew
+    const rosterByCrew = {};
+    (emp.rows || []).forEach(r => {
+      const name = String(r['Employee Name'] || r['Name'] || '').trim();
+      const job = String(r['Job Number'] || r['Job #'] || '').trim();
+      const loc = String(r['Location'] || '').toLowerCase().trim();
+      const stat = String(r['Status'] || '').toLowerCase().trim();
+      const last = String(r['Last Day'] || '').trim();
+      const isPrev = loc === 'previous employee' || loc.includes('previous') ||
+                     stat === 'previous employee' || stat.includes('inactive') ||
+                     stat.includes('terminated') || Boolean(last);
+      if (!name || isPrev || !job) return;
+      const base = job.split('.')[0].trim();
+      if (!base) return;
+      const nLower = name.toLowerCase();
+      if (base.startsWith('002-') || nLower === 'on shelf' || nLower === 'in testing' || nLower === 'failed rubber' || nLower === 'lost' || nLower === 'not repairable' || nLower === 'packed for testing') return;
+      if (!rosterByCrew[base]) rosterByCrew[base] = [];
+      if (!rosterByCrew[base].includes(name)) rosterByCrew[base].push(name);
+    });
+
+    // 2. Index earliest Safety Compliance week per canonical crew (used to detect placeholder 01/01 start dates)
+    const earliestScDateByCanon = {};
+    if (sc && Array.isArray(sc.rows)) {
+      sc.rows.forEach(r => {
+        const j = String(r['Job Number'] || r['Job #'] || '').trim();
+        const ws = this.parseTrainingDateSafe(r['Week Start']);
+        if (!j || !ws || ws.year !== currentYear) return;
+        const canon = aliasMap[j] || j;
+        const prev = earliestScDateByCanon[canon];
+        const ts = ws.year * 10000 + ws.month * 100 + ws.day;
+        if (!prev || ts < prev.ts) {
+          earliestScDateByCanon[canon] = { ...ws, ts };
+        }
+      });
+    }
+
+    // 3. Identify eligible Active crews from Job Tracking
+    const activeCrews = [];
+    const activeCrewSet = new Set();
+    (jt.rows || []).forEach(r => {
+      const crew = String(r['Job Number'] || r['Job #'] || '').trim();
+      if (!crew) return;
+      if (EXCLUDED_PREFIXES.some(p => crew.startsWith(p))) return;
+      const jStatus = String(r['Status'] || '').toLowerCase().trim();
+      if (jStatus && jStatus !== 'active') return;
+      const members = rosterByCrew[crew] || [];
+      if (members.length === 0) return; // Excludes 0-employee secondary/ZIPLY jobs
+
+      if (activeCrewSet.has(crew)) return;
+      activeCrewSet.add(crew);
+
+      const foreman = String(r['Foreman'] || r['Crew Lead'] || '').trim();
+      const parsedStart = this.parseTrainingDateSafe(r['Start Date']);
+      activeCrews.push({
+        crew,
+        foreman,
+        members,
+        rawStartDate: parsedStart
+      });
+    });
+
+    // 4. Normalize status mismatches on existing Jan-Nov rows & learn canonical curriculum + completions
+    let statusFixed = 0;
+    const curriculum = { ...defaultCurriculum };
+    const crewCompletedMonths = new Set();       // `${canonCrew}|${monthNum}`
+    const crewAnyJanJulHistory = new Set();      // `${canonCrew}`
+    const crewExplicitPendingMonths = new Set(); // `${canonCrew}|${monthNum}`
+    const completedEmpMonth = new Set();         // `${empLower}|${monthNum}`
+
+    const existingDecCompletedRows = [];
+    const existingDecPendingKeys = new Set();
+    const existingDecPendingCount = (tt.rows || []).filter(r => {
+      if (String(r['Month'] || '').trim().toLowerCase() !== 'december') return false;
+      const st = String(r['Status'] || r['Training Status'] || '').toLowerCase().trim();
+      const cd = String(r['Completion Date'] || r['Date Completed'] || '').trim();
+      return !(st === 'complete' || st === 'completed' || st === 'done' || st === 'n/a' || (cd && cd !== '-' && cd !== '—'));
+    }).length;
+
+    // Helper to resolve canonical active crew from a historical job #
+    const resolveCanonCrew = (rawCrew) => {
+      const c = String(rawCrew || '').trim();
+      if (!c) return '';
+      if (activeCrewSet.has(c)) return c;
+      if (aliasMap[c]) return aliasMap[c];
+      // Same numeric prefix fallback (e.g. 018-26 -> 018-27) ONLY if not explicitly mapped elsewhere
+      const m = c.match(/^(\d{3})-(\d{2})$/);
+      if (m) {
+        const fyNext = `${m[1]}-${String(parseInt(m[2], 10) + 1).padStart(2, '0')}`;
+        if (activeCrewSet.has(fyNext) && !aliasMap[c]) return fyNext;
+      }
+      return c;
+    };
+
+    const nonDecemberRows = [];
+    const oldDecPendingSignature = [];
+
+    (tt.rows || []).forEach(r => {
+      const mStr = String(r['Month'] || '').trim();
+      const mLower = mStr.toLowerCase();
+      const topic = String(r['Training Topic'] || r['Topic'] || '').trim();
+      const crew = String(r['Crew #'] || r['Crew'] || r['Job Number'] || '').trim();
+      const compDate = String(r['Completion Date'] || r['Date Completed'] || '').trim();
+      const hasCompDate = Boolean(compDate && compDate !== '-' && compDate !== '—');
+      let stLower = String(r['Status'] || r['Training Status'] || '').toLowerCase().trim();
+
+      // Auto-fix rows that already have a Completion Date but Status still says Pending/Scheduled/blank
+      if (hasCompDate && stLower !== 'complete' && stLower !== 'completed' && stLower !== 'done' && stLower !== 'n/a') {
+        r['Status'] = 'Complete';
+        if (r['Training Status'] !== undefined) r['Training Status'] = 'Complete';
+        stLower = 'complete';
+        statusFixed++;
+      }
+
+      const isCompOrNa = stLower === 'complete' || stLower === 'completed' || stLower === 'done' || stLower === 'n/a' || stLower === 'na' || hasCompDate;
+      const canon = resolveCanonCrew(crew);
+
+      if (mLower === 'december') {
+        let origM = this.getTrainingMonthNumber(topic);
+        if (!origM) {
+          const nm = String(r['Notes'] || '').match(/from\s+(january|february|march|april|may|june|july|august|september|october|november)/i);
+          if (nm) origM = this.getTrainingMonthNumber(nm[1]);
+        }
+        if (isCompOrNa) {
+          existingDecCompletedRows.push(r);
+          if (canon && origM >= 1 && origM <= 11) {
+            crewCompletedMonths.add(`${canon}|${origM}`);
+          }
+        } else {
+          if (canon && origM >= 1 && origM <= 11) {
+            oldDecPendingSignature.push(`${canon}|${origM}|${String(r['Attendees'] || '').trim()}|${String(r['Status'] || '').trim()}`);
+            if (stLower === 'scheduled') {
+              existingDecPendingKeys.add(`${canon}|${origM}`);
+            }
+          } else {
+            oldDecPendingSignature.push(`raw|${crew}|${topic}`);
+          }
+        }
+        return;
+      }
+
+      nonDecemberRows.push(r);
+
+      const mNum = this.getTrainingMonthNumber(mStr);
+      if (mNum >= 1 && mNum <= 11) {
+        if (topic && !curriculum[mNum]) {
+          curriculum[mNum] = { month: monthNames[mNum - 1], topic, hours: String(r['Hours'] || '2') };
+        } else if (topic && curriculum[mNum] && !defaultCurriculum[mNum]) {
+          curriculum[mNum].topic = topic;
+        }
+        if (canon && mNum <= 7) {
+          crewAnyJanJulHistory.add(canon);
+        }
+        if (isCompOrNa) {
+          if (canon) crewCompletedMonths.add(`${canon}|${mNum}`);
+          if (stLower !== 'n/a' && stLower !== 'na') {
+            String(r['Attendees'] || '').split(/,\s*/).forEach(a => {
+              const aTrim = a.trim().toLowerCase();
+              if (aTrim) completedEmpMonth.add(`${aTrim}|${mNum}`);
+            });
+          }
+        } else if (canon && activeCrewSet.has(canon)) {
+          crewExplicitPendingMonths.add(`${canon}|${mNum}`);
+        }
+      }
+    });
+
+    // Also check Trip Planner's scheduled_training config so actively scheduled December makeups retain Scheduled status
+    const schedConfig = (this.db.snapshot && this.db.snapshot.configs && this.db.snapshot.configs.scheduled_training) || {};
+    Object.values(schedConfig).forEach(entry => {
+      if (!entry || entry.completed || entry.isCompleted) return;
+      const tr = entry.training || entry;
+      if (String(tr.month || '').trim().toLowerCase() !== 'december') return;
+      const canon = resolveCanonCrew(tr.crewId || entry.crewId || '');
+      const origM = this.getTrainingMonthNumber(tr.topic || '');
+      if (canon && origM >= 1 && origM <= 11) {
+        existingDecPendingKeys.add(`${canon}|${origM}`);
+      }
+    });
+
+    // 5. Generate clean December makeup rows for each active crew × past month (1 .. currentMonth - 1)
+    const maxPastMonth = Math.min(11, currentMonth - 1);
+    const newDecPendingRows = [];
+    const newDecPendingSignature = [];
+
+    activeCrews.sort((a, b) => a.crew.localeCompare(b.crew));
+
+    for (let mNum = 1; mNum <= maxPastMonth; mNum++) {
+      const curSpec = curriculum[mNum];
+      if (!curSpec) continue;
+
+      activeCrews.forEach(ac => {
+        // Crew-level check: if the crew completed or was N/A for this month, no makeup needed!
+        if (crewCompletedMonths.has(`${ac.crew}|${mNum}`)) return;
+
+        // Resolve effective start date (guarding against placeholder 01/01 when no Jan-Jul history exists)
+        let effStart = ac.rawStartDate;
+        const scFirst = earliestScDateByCanon[ac.crew];
+        if (effStart && effStart.year === currentYear && effStart.month === 1 && effStart.day === 1) {
+          if (!crewAnyJanJulHistory.has(ac.crew) && scFirst && scFirst.month >= 2) {
+            effStart = scFirst;
+          }
+        } else if (!effStart && scFirst) {
+          effStart = scFirst;
+        }
+
+        // Determine if crew was active during mNum (started on/before the 20th of mNum, or started earlier)
+        let wasActive = false;
+        if (effStart) {
+          if (effStart.year < currentYear) {
+            wasActive = true;
+          } else if (effStart.year === currentYear) {
+            if (effStart.month < mNum || (effStart.month === mNum && effStart.day <= 20)) {
+              wasActive = true;
+            }
+          }
+        }
+        // Also include if an explicit pending row already exists in Training Tracking for this crew + month
+        if (!wasActive && crewExplicitPendingMonths.has(`${ac.crew}|${mNum}`)) {
+          wasActive = true;
+        }
+
+        if (!wasActive) return;
+
+        // Filter attendees to active crew members who haven't completed this specific month on another crew
+        const eligible = ac.members.filter(mName => !completedEmpMonth.has(`${mName.toLowerCase()}|${mNum}`));
+        if (eligible.length === 0) return; // Never generate 0-person makeup rows!
+
+        // Put crew foreman first
+        const sorted = [...eligible];
+        if (ac.foreman) {
+          const fIdx = sorted.findIndex(n => n.toLowerCase() === ac.foreman.toLowerCase());
+          if (fIdx > 0) {
+            const [fName] = sorted.splice(fIdx, 1);
+            sorted.unshift(fName);
+          }
+        }
+
+        const isSched = existingDecPendingKeys.has(`${ac.crew}|${mNum}`);
+        const statusVal = isSched ? 'Scheduled' : 'Pending';
+        const attendeesStr = sorted.join(', ');
+
+        newDecPendingRows.push({
+          'Month': 'December',
+          'Training Topic': `${curSpec.month}: ${curSpec.topic}`,
+          'Crew #': ac.crew,
+          'Crew Lead': ac.foreman || sorted[0] || '',
+          'Crew Size': String(sorted.length),
+          'Completion Date': '',
+          'Attendees': attendeesStr,
+          'Hours': String(curSpec.hours || '2'),
+          'Trainer': '',
+          'Status': statusVal,
+          'Notes': `Makeup training from ${curSpec.month}`
+        });
+        newDecPendingSignature.push(`${ac.crew}|${mNum}|${attendeesStr}|${statusVal}`);
+      });
+    }
+
+    oldDecPendingSignature.sort();
+    newDecPendingSignature.sort();
+    const decChanged = oldDecPendingSignature.join('\n') !== newDecPendingSignature.join('\n');
+    const changed = decChanged || statusFixed > 0;
+
+    if (changed) {
+      tt.rows = [...nonDecemberRows, ...existingDecCompletedRows, ...newDecPendingRows];
+      tt.rows.forEach((r, idx) => { r._rowIdx = idx + 2; });
+      tt.rowCount = tt.rows.length;
+
+      if (tt.headers) {
+        tt.rawGrid = [tt.headers];
+        tt.rows.forEach(r => {
+          tt.rawGrid.push(tt.headers.map(h => r[h] !== undefined ? r[h] : ''));
+        });
+        tt.maxRows = tt.rawGrid.length;
+      }
+    }
+
+    return {
+      added: newDecPendingRows.length,
+      removed: existingDecPendingCount,
+      preservedCompleted: existingDecCompletedRows.length,
+      statusFixed,
+      totalDecemberPending: newDecPendingRows.length,
+      changed
+    };
+  }
+
+  /**
+   * User-triggered action to clean & rebuild December makeup rows and sync to cloud.
+   * @param {boolean} silentConfirm - Skip confirmation prompt when invoked from Trip Planner Refresh button.
+   */
+  async rebuildDecemberMakeups(silentConfirm = false) {
+    if (!silentConfirm && !confirm('🗓️ Rebuild December makeup training rows from missed Jan–Nov trainings for all active crews?\n\n• Completed December rows are preserved\n• Completed crews & 0-person rows are removed\n• Missed Jan–Nov trainings for active crews are added')) {
+      return;
+    }
+
+    const btn = document.getElementById('btn-rebuild-dec-makeups');
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳</span> Rebuilding...';
+    }
+
+    try {
+      const recRes = this.reconcileTrainingTrackingLocal();
+      const decRes = this.rebuildDecemberMakeupsLocal();
+
+      const tt = this.db ? this.db.getTable('training_tracking') : null;
+      const anyChanges = decRes.changed || (recRes && (recRes.updatedLeads > 0 || recRes.updatedAttendees > 0 || recRes.updatedSizes > 0 || recRes.prunedRows > 0));
+
+      if (tt && tt.rows && anyChanges) {
+        await this.db.addMutation({
+          type: 'REPLACE_TABLE_DATA',
+          action: 'REPLACE_TABLE_DATA',
+          table: 'training_tracking',
+          tableKey: 'training_tracking',
+          sheetName: 'Training Tracking',
+          rows: tt.rows,
+          rawGrid: tt.rawGrid,
+          data: tt.rows,
+          headers: tt.headers,
+          timestamp: new Date().toISOString()
+        });
+        if (typeof this.db.persistSnapshot === 'function') {
+          await this.db.persistSnapshot(this.db.snapshot);
+        }
+      }
+
+      if (document.getElementById('training-view')?.classList.contains('active')) {
+        this.renderTraining();
+      }
+      if (window.tripPlanner && typeof window.tripPlanner.renderTrainingNeedsList === 'function') {
+        window.tripPlanner.renderTrainingNeedsList();
+      }
+
+      const msg = `✅ December Makeups Rebuilt!\n\n• Active December makeup items: ${decRes.totalDecemberPending}\n• Previous pending December rows replaced: ${decRes.removed}\n• Completed December rows preserved: ${decRes.preservedCompleted}${decRes.statusFixed > 0 ? `\n• Rows with completion dates fixed to Complete: ${decRes.statusFixed}` : ''}`;
+      if (silentConfirm && window.tripPlanner && typeof window.tripPlanner.showToast === 'function') {
+        window.tripPlanner.showToast(`🗓️ December makeups refreshed (${decRes.totalDecemberPending} due)`);
+      } else {
+        alert(msg);
+      }
+    } catch (err) {
+      console.error('rebuildDecemberMakeups error:', err);
+      alert('⚠️ Error rebuilding December makeups: ' + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<span>🗓️</span> Rebuild Dec Makeups';
+      }
+    }
+  }
+
+  reconcileTrainingTrackingLocal() {
+    if (!this.db) return { updatedLeads: 0, updatedAttendees: 0, updatedSizes: 0, prunedRows: 0 };
+    const tt = this.db.getTable('training_tracking');
+    const jt = this.db.getTable('job_tracking');
+    const emp = this.db.getTable('employees');
+    if (!tt || !jt || !emp) return { updatedLeads: 0, updatedAttendees: 0, updatedSizes: 0, prunedRows: 0 };
 
     // 1. Map active job foremen from Job Tracking
     const foremanByJob = {};
@@ -7752,20 +8424,19 @@ class SheetNavigator {
     });
 
     // 3. Map completed/closed/inactive jobs and all valid jobs from Job Tracking + FY aliases
-    const aliasMap = (this.db.snapshot && this.db.snapshot.configs && this.db.snapshot.configs['FY_TRANSITION_ALIAS_MAP']) || {};
-    const revAlias = {};
-    Object.entries(aliasMap).forEach(([oldJ, newJ]) => {
-      revAlias[newJ] = oldJ;
-    });
+    const { forward: aliasMap, reverse: revAliasSets } = this.getTrainingAliasMap();
 
     const allJobNums = new Set();
+    const activeJobNums = new Set();
     const completedJobNums = new Set();
     (jt.rows || []).forEach(r => {
       const num = String(r['Job Number'] || r['Job #'] || '').trim();
       const status = String(r['Status'] || '').toLowerCase().trim();
       if (num) {
         allJobNums.add(num);
-        if (status === 'completed' || status === 'closed' || status === 'inactive') {
+        if (!status || status === 'active') {
+          activeJobNums.add(num);
+        } else if (status === 'completed' || status === 'closed' || status === 'inactive') {
           completedJobNums.add(num);
         }
       }
@@ -7776,24 +8447,80 @@ class SheetNavigator {
     let updatedSizes = 0;
     let prunedRows = 0;
 
-    // Prune uncompleted / pending rows for completed jobs or invalid/orphaned job numbers (e.g. typos not in Job Tracking)
+    // Pre-scan: fix status on rows that already have a valid Completion Date, and index crew+month completions
+    const crewCompletedMonths = new Set();
+    const completedMonthAttendees = new Set(); // `${empLower}|${monthNum}`
+    const completedTopicAttendees = new Set(); // fallback `${empLower}|${coreTopic}`
+
+    (tt.rows || []).forEach(r => {
+      const compDate = String(r['Completion Date'] || r['Date Completed'] || '').trim();
+      const hasDate = Boolean(compDate && compDate !== '-' && compDate !== '—');
+      let status = String(r['Status'] || r['Training Status'] || '').toLowerCase().trim();
+
+      if (hasDate && status !== 'complete' && status !== 'completed' && status !== 'done' && status !== 'n/a') {
+        r['Status'] = 'Complete';
+        if (r['Training Status'] !== undefined) r['Training Status'] = 'Complete';
+        status = 'complete';
+      }
+
+      const isComp = status === 'complete' || status === 'completed' || status === 'done' || hasDate;
+      const isNa = status === 'n/a' || status === 'na';
+      if (isComp || isNa) {
+        const rawCrew = String(r['Crew #'] || r['Job Number'] || r['Crew'] || '').trim();
+        const canonCrew = aliasMap[rawCrew] || rawCrew;
+        const mNum = this.getTrainingMonthNumber(r['Month']);
+        const topMNum = mNum === 12 ? this.getTrainingMonthNumber(r['Training Topic'] || r['Topic']) : mNum;
+        if (canonCrew && topMNum >= 1 && topMNum <= 11) {
+          crewCompletedMonths.add(`${canonCrew}|${topMNum}`);
+        }
+        if (isComp) {
+          const top = String(r['Training Topic'] || r['Topic'] || '').replace(/^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s*:\s*/i, '').trim().toLowerCase();
+          String(r['Attendees'] || '').split(/,\s*/).forEach(a => {
+            const aTrim = a.trim().toLowerCase();
+            if (!aTrim) return;
+            if (topMNum >= 1 && topMNum <= 11) completedMonthAttendees.add(`${aTrim}|${topMNum}`);
+            if (top) completedTopicAttendees.add(`${aTrim}|${top}`);
+          });
+        }
+      }
+    });
+
+    // Prune uncompleted rows for completed/invalid jobs (NEVER pruning -26 rows that alias to an active -27 crew!)
     if (tt.rows) {
       tt.rows = tt.rows.filter(r => {
         const crew = String(r['Crew #'] || r['Job Number'] || r['Crew'] || '').trim();
         if (!crew) return true;
         const status = String(r['Status'] || r['Training Status'] || '').toLowerCase().trim();
         const compDate = String(r['Completion Date'] || r['Date Completed'] || '').trim();
-        const isComp = status === 'complete' || status === 'completed' || status === 'n/a' || Boolean(compDate);
+        const isComp = status === 'complete' || status === 'completed' || status === 'done' || status === 'n/a' || Boolean(compDate && compDate !== '-' && compDate !== '—');
         if (isComp) return true;
 
         const mapped = aliasMap[crew] || crew;
-        const oldCrew = revAlias[crew] || crew;
-        const isCompletedJob = completedJobNums.has(crew) || completedJobNums.has(mapped) || (completedJobNums.has(oldCrew) && !allJobNums.has(crew));
-        const isKnownJob = allJobNums.has(crew) || allJobNums.has(mapped) || allJobNums.has(oldCrew) ||
+        const revSet = revAliasSets[crew];
+        const hasActiveMapped = activeJobNums.has(crew) || activeJobNums.has(mapped);
+
+        // If this is a pending December makeup row, prune if crew already completed that month OR crew is excluded/inactive
+        if (String(r['Month'] || '').trim().toLowerCase() === 'december') {
+          if (mapped.startsWith('002-') || mapped.startsWith('005-')) {
+            prunedRows++;
+            return false;
+          }
+          const origM = this.getTrainingMonthNumber(r['Training Topic'] || r['Topic']) ||
+            this.getTrainingMonthNumber((String(r['Notes'] || '').match(/from\s+([A-Za-z]+)/i) || [])[1]);
+          if (origM >= 1 && origM <= 11 && crewCompletedMonths.has(`${mapped}|${origM}`)) {
+            prunedRows++;
+            return false;
+          }
+        }
+
+        if (hasActiveMapped) return true;
+
+        const isCompletedJob = completedJobNums.has(crew) || completedJobNums.has(mapped);
+        const isKnownJob = allJobNums.has(crew) || allJobNums.has(mapped) ||
+                           (revSet && Array.from(revSet).some(o => allJobNums.has(o))) ||
                            (rosterByCrew[crew] && rosterByCrew[crew].length > 0) ||
                            (rosterByCrew[mapped] && rosterByCrew[mapped].length > 0);
 
-        // Prune phantom pending rows for dead/aliased crews with no lead, no attendees, 0 crew size, and no active crew structure
         const hasLead = Boolean(String(r['Crew Lead'] || r['Lead'] || '').trim());
         const hasAttendees = Boolean(String(r['Attendees'] || '').trim());
         const sizeVal = String(r['Size'] || r['Crew Size'] || '').trim();
@@ -7808,43 +8535,22 @@ class SheetNavigator {
         }
         return true;
       });
-
-      if (prunedRows > 0) {
-        tt.rows.forEach((r, idx) => {
-          r._rowIdx = idx + 2;
-        });
-      }
     }
 
-    // Pre-scan completed trainings to track which employees have already completed each topic
-    const completedTopicAttendees = new Set();
-    (tt.rows || []).forEach(r => {
-      const status = String(r['Status'] || r['Training Status'] || '').toLowerCase().trim();
-      const compDate = String(r['Completion Date'] || r['Date Completed'] || '').trim();
-      const isComp = status === 'complete' || status === 'completed' || Boolean(compDate);
-      if (isComp) {
-        const top = String(r['Training Topic'] || r['Topic'] || '').replace(/^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s*:\s*/i, '').trim().toLowerCase();
-        const att = String(r['Attendees'] || '').split(/,\s*/);
-        att.forEach(a => {
-          const aTrim = a.trim().toLowerCase();
-          if (aTrim && top) completedTopicAttendees.add(`${aTrim}|${top}`);
-        });
-      }
-    });
+    const zeroAttendeeDecRowsToPrune = new Set();
 
     (tt.rows || []).forEach(r => {
       const status = String(r['Status'] || r['Training Status'] || '').toLowerCase().trim();
       const compDate = String(r['Completion Date'] || r['Date Completed'] || '').trim();
-      const isComp = status === 'complete' || status === 'completed' || Boolean(compDate);
+      const isComp = status === 'complete' || status === 'completed' || status === 'done' || status === 'n/a' || Boolean(compDate && compDate !== '-' && compDate !== '—');
 
       const crew = String(r['Crew #'] || r['Job Number'] || r['Crew'] || '').trim();
       if (!crew) return;
 
-      const jtForeman = foremanByJob[crew] || (aliasMap[crew] && foremanByJob[aliasMap[crew]]);
-      const activeMembers = rosterByCrew[crew] || [];
+      const mappedCrew = aliasMap[crew] || crew;
+      const jtForeman = foremanByJob[crew] || foremanByJob[mappedCrew];
+      const activeMembers = rosterByCrew[crew] || rosterByCrew[mappedCrew] || [];
 
-      // For completed historical trainings: do NOT overwrite recorded attendees,
-      // but if Crew Lead is completely blank, safely populate from Job Tracking foreman
       if (isComp) {
         const curLead = String(r['Crew Lead'] || r['Lead'] || '').trim();
         if (!curLead && jtForeman) {
@@ -7866,15 +8572,27 @@ class SheetNavigator {
       // Update Attendees and Crew Size
       if (activeMembers.length > 0) {
         const rowTopic = String(r['Training Topic'] || r['Topic'] || '').trim();
-        const isMakeup = /^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s*:\s*/i.test(rowTopic) ||
+        const isDec = String(r['Month'] || '').trim().toLowerCase() === 'december';
+        const isMakeup = isDec || /^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s*:\s*/i.test(rowTopic) ||
                          String(r['Notes'] || '').toLowerCase().includes('makeup');
+        const makeupOrigM = isMakeup ? (this.getTrainingMonthNumber(rowTopic) || this.getTrainingMonthNumber((String(r['Notes'] || '').match(/from\s+([A-Za-z]+)/i) || [])[1])) : 0;
         const coreTopic = rowTopic.replace(/^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s*:\s*/i, '').trim().toLowerCase();
 
-        // Omit members from makeup rows who already completed this training topic
+        // Omit members from makeup rows who already completed that specific month's training
         const eligibleMembers = activeMembers.filter(memberName => {
           if (!isMakeup) return true;
+          if (makeupOrigM >= 1 && makeupOrigM <= 11) {
+            return !completedMonthAttendees.has(`${memberName.toLowerCase()}|${makeupOrigM}`);
+          }
           return !completedTopicAttendees.has(`${memberName.toLowerCase()}|${coreTopic}`);
         });
+
+        // If a pending December makeup row has 0 eligible members left, prune it rather than leaving a 0-size ghost row!
+        if (isDec && eligibleMembers.length === 0) {
+          zeroAttendeeDecRowsToPrune.add(r);
+          prunedRows++;
+          return;
+        }
 
         const sorted = [...eligibleMembers];
         const leadToUse = jtForeman || r['Crew Lead'];
@@ -7903,6 +8621,17 @@ class SheetNavigator {
       }
     });
 
+    if (zeroAttendeeDecRowsToPrune.size > 0 && tt.rows) {
+      tt.rows = tt.rows.filter(r => !zeroAttendeeDecRowsToPrune.has(r));
+    }
+
+    if (prunedRows > 0 && tt.rows) {
+      tt.rows.forEach((r, idx) => {
+        r._rowIdx = idx + 2;
+      });
+      tt.rowCount = tt.rows.length;
+    }
+
     // Rebuild rawGrid if present
     if (tt.headers && tt.rawGrid) {
       tt.rawGrid = [tt.headers];
@@ -7916,7 +8645,7 @@ class SheetNavigator {
   }
 
   async syncAttendees() {
-    if (!confirm('🔄 Synchronize training attendees and crew leads with current active crew rosters?')) return;
+    if (!confirm('🔄 Synchronize training attendees, crew leads, and December makeups with current active crew rosters?')) return;
     
     const btn = document.getElementById('btn-sync-attendees');
     if (btn) {
@@ -7925,12 +8654,13 @@ class SheetNavigator {
     }
 
     try {
-      // 1. Reconcile locally in the desktop database
+      // 1. Reconcile locally in the desktop database and refresh December makeups
       const localResult = this.reconcileTrainingTrackingLocal();
+      const decResult = this.rebuildDecemberMakeupsLocal();
 
-      // 2. Queue REPLACE_TABLE_DATA mutation if any rows were updated or pruned
+      // 2. Queue REPLACE_TABLE_DATA mutation if any rows were updated, pruned, or rebuilt
       const tt = this.db ? this.db.getTable('training_tracking') : null;
-      if (tt && tt.rows && (localResult.updatedLeads > 0 || localResult.updatedAttendees > 0 || localResult.updatedSizes > 0 || localResult.prunedRows > 0)) {
+      if (tt && tt.rows && (decResult.changed || localResult.updatedLeads > 0 || localResult.updatedAttendees > 0 || localResult.updatedSizes > 0 || localResult.prunedRows > 0)) {
         await this.db.addMutation({
           type: 'REPLACE_TABLE_DATA',
           action: 'REPLACE_TABLE_DATA',
@@ -7966,9 +8696,12 @@ class SheetNavigator {
         }
       }
 
-      let summaryMsg = `✅ Training tracking successfully synchronized!\n\n• Foremen updated: ${localResult.updatedLeads}\n• Attendee lists updated: ${localResult.updatedAttendees}\n• Crew sizes updated: ${localResult.updatedSizes}`;
+      let summaryMsg = `✅ Training tracking successfully synchronized!\n\n• Foremen updated: ${localResult.updatedLeads}\n• Attendee lists updated: ${localResult.updatedAttendees}\n• Crew sizes updated: ${localResult.updatedSizes}\n• December makeups due: ${decResult.totalDecemberPending}`;
       if (localResult.prunedRows > 0) {
-        summaryMsg += `\n• Completed / invalid job pending rows pruned: ${localResult.prunedRows}`;
+        summaryMsg += `\n• Completed / invalid / 0-person rows pruned: ${localResult.prunedRows}`;
+      }
+      if (window.tripPlanner && typeof window.tripPlanner.renderTrainingNeedsList === 'function') {
+        window.tripPlanner.renderTrainingNeedsList();
       }
       alert(summaryMsg);
     } catch (err) {
@@ -8540,7 +9273,38 @@ class SheetNavigator {
 
       // 3. Level 3: Foreman / Crew Lead Header (Subtle & Indented, Subordinate to Location)
       if (isForemanHeader) {
-        let cleanForeman = firstCell.replace(/^[👤👷\s]+/u, '').trim();
+        let cleanForeman = firstCell.replace(/^[👤👷\s]+/u, '').replace(/^foreman:\s*/i, '').trim();
+        if (/^\d{2,4}[-.\s]/.test(cleanForeman)) {
+          let resolvedFm = '';
+          if (typeof window !== 'undefined' && window.swapEngine && typeof window.swapEngine.resolveCrewForeman === 'function') {
+            const candidate = window.swapEngine.resolveCrewForeman(cleanForeman);
+            if (candidate && candidate !== cleanForeman && candidate !== 'Unknown') {
+              resolvedFm = candidate;
+            }
+          }
+          if (!resolvedFm && this.db) {
+            const jtTbl = this.db.getTable('job_tracking') || this.db.getTable('Job Tracking');
+            const baseCrew = cleanForeman.includes('.') ? cleanForeman.substring(0, cleanForeman.lastIndexOf('.')) : cleanForeman;
+            if (jtTbl && Array.isArray(jtTbl.rows)) {
+              const jtMatch = jtTbl.rows.find(j => {
+                const jn = String(j['Job Number'] || j['Job #'] || j['Crew'] || '').trim();
+                const jb = jn.includes('.') ? jn.substring(0, jn.lastIndexOf('.')) : jn;
+                return jb.toLowerCase() === baseCrew.toLowerCase() && String(j['Status'] || '').toLowerCase() === 'active';
+              }) || jtTbl.rows.find(j => {
+                const jn = String(j['Job Number'] || j['Job #'] || j['Crew'] || '').trim();
+                const jb = jn.includes('.') ? jn.substring(0, jn.lastIndexOf('.')) : jn;
+                return jb.toLowerCase() === baseCrew.toLowerCase();
+              });
+              const jtFm = jtMatch ? String(jtMatch['Foreman'] || jtMatch['Crew Lead'] || jtMatch['Lead'] || '').trim() : '';
+              if (jtFm && !['yes', 'no', 'tbd', 'unassigned', 'none'].includes(jtFm.toLowerCase())) {
+                resolvedFm = jtFm;
+              }
+            }
+          }
+          if (resolvedFm) {
+            cleanForeman = resolvedFm;
+          }
+        }
         const fmNote = this.getEmployeeNote(cleanForeman);
         html += `<td colspan="${colSpan}" style="font-size: 11.5px; font-weight: 600; color: #f472b6; background-color: rgba(255, 255, 255, 0.02); padding: 5px 12px 5px 32px; text-align: left; border-left: 2px solid rgba(244, 114, 182, 0.4); border-bottom: 1px solid rgba(255, 255, 255, 0.04);">
           <span style="font-size: 12px; margin-right: 5px; opacity: 0.9;">👤</span>
@@ -15304,13 +16068,16 @@ class SheetNavigator {
           const sLower = vStr.toLowerCase();
           if (hLower === 'status' || hLower === 'training status') {
             let bBg = '#d97706';
-            let bText = '⏳ Scheduled';
+            let bText = '⏳ Pending';
             if (sLower === 'complete' || sLower === 'completed' || sLower === 'done') {
               bBg = '#15803d';
               bText = '✅ Complete';
-            } else if (sLower === 'scheduled' || sLower === 'pending') {
+            } else if (sLower === 'scheduled') {
+              bBg = '#2563eb';
+              bText = '📅 Scheduled';
+            } else if (sLower === 'pending' || !sLower) {
               bBg = '#d97706';
-              bText = '⏳ Scheduled';
+              bText = '⏳ Pending';
             } else if (sLower === 'on hold' || sLower === 'postponed') {
               bBg = '#7c3aed';
               bText = '⏸️ On Hold';
@@ -15936,15 +16703,18 @@ class SheetNavigator {
                   c.innerHTML = `<button class="btn btn-secondary btn-pick-training-date" style="padding: 2px 8px; font-size: 11px; border-radius: 4px; cursor: pointer; color: #94a3b8; border-style: dashed;" title="Set training completion date" onclick="event.stopPropagation(); window.sheetNavigator.promptTrainingDate(this.closest('td'));">➕ Set Date</button>`;
                 }
               } else if (this.currentSheetKey === 'training_tracking' && (hNameLower === 'status' || hNameLower === 'training status')) {
-                const sLower = String(v || '').toLowerCase();
+                const sLower = String(v || '').toLowerCase().trim();
                 let bBg = '#d97706';
-                let bText = '⏳ Scheduled';
+                let bText = '⏳ Pending';
                 if (sLower === 'complete' || sLower === 'completed' || sLower === 'done') {
                   bBg = '#15803d';
                   bText = '✅ Complete';
-                } else if (sLower === 'scheduled' || sLower === 'pending') {
+                } else if (sLower === 'scheduled') {
+                  bBg = '#2563eb';
+                  bText = '📅 Scheduled';
+                } else if (sLower === 'pending' || !sLower) {
                   bBg = '#d97706';
-                  bText = '⏳ Scheduled';
+                  bText = '⏳ Pending';
                 } else if (sLower === 'on hold' || sLower === 'postponed') {
                   bBg = '#7c3aed';
                   bText = '⏸️ On Hold';
@@ -17022,15 +17792,18 @@ class SheetNavigator {
               window.procurementEngine.buildPurchaseNeeds();
             }
           } else if (this.currentSheetKey === 'training_tracking' && (hLower === 'status' || hLower === 'training status')) {
-            const sLower = newVal.toLowerCase();
+            const sLower = newVal.toLowerCase().trim();
             let bBg = '#d97706';
-            let bText = '⏳ Scheduled';
+            let bText = '⏳ Pending';
             if (sLower === 'complete' || sLower === 'completed' || sLower === 'done') {
               bBg = '#15803d';
               bText = '✅ Complete';
-            } else if (sLower === 'scheduled' || sLower === 'pending') {
+            } else if (sLower === 'scheduled') {
+              bBg = '#2563eb';
+              bText = '📅 Scheduled';
+            } else if (sLower === 'pending' || !sLower) {
               bBg = '#d97706';
-              bText = '⏳ Scheduled';
+              bText = '⏳ Pending';
             } else if (sLower === 'on hold' || sLower === 'postponed') {
               bBg = '#7c3aed';
               bText = '⏸️ On Hold';
@@ -17046,20 +17819,29 @@ class SheetNavigator {
             targetCell.innerHTML = `<span class="badge badge-training-status-clickable" style="background-color: ${bBg}; color: #fff; padding: 3px 9px; border-radius: 4px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; user-select: none;" title="Click to change training status"><span>${this.escapeHtml(bText)}</span> <span style="font-size: 10px; opacity: 0.7;">▾</span></span>`;
 
             // Auto-populate Completion Date if marked Complete and Date is empty!
-            if ((sLower === 'complete' || sLower === 'completed') && tableRow) {
-              const curDate = String(tableRow['Completion Date'] || tableRow['Date Completed'] || '').trim();
-              if (!curDate || curDate === '—' || curDate === '-') {
+            if ((sLower === 'complete' || sLower === 'completed' || sLower === 'done') && tableRow) {
+              let effectiveDate = String(tableRow['Completion Date'] || tableRow['Date Completed'] || '').trim();
+              if (!effectiveDate || effectiveDate === '—' || effectiveDate === '-') {
                 const today = new Date();
-                const todayFormatted = `${String(today.getMonth() + 1).padStart(2, '0')}/${String(today.getDate()).padStart(2, '0')}/${today.getFullYear()}`;
-                tableRow['Completion Date'] = todayFormatted;
+                effectiveDate = `${String(today.getMonth() + 1).padStart(2, '0')}/${String(today.getDate()).padStart(2, '0')}/${today.getFullYear()}`;
+                tableRow['Completion Date'] = effectiveDate;
                 const cIdx = (tableData.headers || []).findIndex(h => /completion|date completed/i.test(h));
                 if (cIdx !== -1) {
-                  await queueCell(tableData.headers[cIdx], todayFormatted);
+                  await queueCell(tableData.headers[cIdx], effectiveDate);
                   if (tableData.rawGrid && actualRowIdx && tableData.rawGrid[actualRowIdx - 1]) {
-                    tableData.rawGrid[actualRowIdx - 1][cIdx] = todayFormatted;
+                    tableData.rawGrid[actualRowIdx - 1][cIdx] = effectiveDate;
                   }
-                  updateRowCell(tableData.headers[cIdx], todayFormatted);
+                  updateRowCell(tableData.headers[cIdx], effectiveDate);
                 }
+              }
+              await this.syncTrainingCompletionAcrossMonths(tableRow, effectiveDate);
+              if (window.tripPlanner && typeof window.tripPlanner.renderTrainingNeedsList === 'function') {
+                window.tripPlanner.renderTrainingNeedsList();
+              }
+            } else if ((sLower === 'n/a' || sLower === 'na') && tableRow) {
+              await this.syncTrainingCompletionAcrossMonths(tableRow, '');
+              if (window.tripPlanner && typeof window.tripPlanner.renderTrainingNeedsList === 'function') {
+                window.tripPlanner.renderTrainingNeedsList();
               }
             } else if ((sLower === 'scheduled' || sLower === 'pending') && tableRow) {
               const curDate = String(tableRow['Completion Date'] || tableRow['Date Completed'] || '').trim();
@@ -17073,6 +17855,9 @@ class SheetNavigator {
                   }
                   updateRowCell(tableData.headers[cIdx], '');
                 }
+              }
+              if (window.tripPlanner && typeof window.tripPlanner.renderTrainingNeedsList === 'function') {
+                window.tripPlanner.renderTrainingNeedsList();
               }
             }
           } else if (this.currentSheetKey === 'training_tracking' && (hLower === 'completion date' || hLower === 'date completed')) {
@@ -19326,7 +20111,8 @@ class SheetNavigator {
     } else if (this.currentSheetKey === 'training_tracking' && (h === 'status' || h === 'training status')) {
       const statusOptions = [
         { name: 'Complete', subText: 'Training completed & verified', icon: '✅' },
-        { name: 'Scheduled', subText: 'Upcoming scheduled session', icon: '⏳' },
+        { name: 'Pending', subText: 'Not yet scheduled or completed', icon: '⏳' },
+        { name: 'Scheduled', subText: 'Scheduled on Trip Planner', icon: '📅' },
         { name: 'On Hold', subText: 'Training paused or postponed', icon: '⏸️' },
         { name: 'Cancelled', subText: 'Session cancelled', icon: '❌' },
         { name: 'N/A', subText: 'Not applicable for this crew', icon: '🚫' }

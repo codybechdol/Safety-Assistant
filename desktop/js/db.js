@@ -2098,6 +2098,135 @@ class LocalDatabase {
       }
     }
 
+    // 4. Heal job-number Foreman headers (e.g. "👷 021-27" -> "👷 JT Kale") across all swap tables
+    const extractBaseCrew = (val) => {
+      const s = String(val || '').trim();
+      const dot = s.lastIndexOf('.');
+      return dot !== -1 ? s.substring(0, dot) : s;
+    };
+    const invalidLeadVals = new Set(['', 'yes', 'no', 'true', 'false', 'tbd', 'unassigned', 'none', 'unknown', 'n/a', '—', '-']);
+    const crewForemanMap = {};
+    const crewForemanActive = {};
+    const jtTable = snapshot.tables.job_tracking || snapshot.tables['Job Tracking'];
+    if (jtTable && Array.isArray(jtTable.rows)) {
+      jtTable.rows.forEach(j => {
+        const rawJob = String(j['Job Number'] || j['Job #'] || j['Crew'] || '').trim();
+        if (!rawJob) return;
+        const crew = extractBaseCrew(rawJob);
+        const fm = String(j['Foreman'] || j['Crew Lead'] || j['Lead'] || '').trim();
+        if (!fm || invalidLeadVals.has(fm.toLowerCase())) return;
+        const isActive = String(j['Status'] || j['Job Status'] || '').trim().toLowerCase() === 'active';
+        [crew.toLowerCase(), rawJob.toLowerCase()].forEach(k => {
+          if (k && (!crewForemanMap[k] || (isActive && !crewForemanActive[k]))) {
+            crewForemanMap[k] = fm;
+            crewForemanActive[k] = isActive;
+          }
+        });
+      });
+      const aliasMap = (snapshot.configs && snapshot.configs['FY_TRANSITION_ALIAS_MAP']) || {};
+      Object.entries(aliasMap).forEach(([oldJ, newJ]) => {
+        const target = crewForemanMap[extractBaseCrew(newJ).toLowerCase()] || crewForemanMap[String(newJ || '').trim().toLowerCase()];
+        if (target) {
+          const oldC = extractBaseCrew(oldJ).toLowerCase();
+          const oldR = String(oldJ || '').trim().toLowerCase();
+          if (oldC && !crewForemanMap[oldC]) crewForemanMap[oldC] = target;
+          if (oldR && !crewForemanMap[oldR]) crewForemanMap[oldR] = target;
+        }
+      });
+    }
+
+    // Supplement crewForemanMap from Employees (Crew Lead = Yes, then Classification Hierarchy) for any crew missing in Job Tracking
+    const empTableForFm = snapshot.tables.employees || snapshot.tables['Employees'];
+    if (empTableForFm && Array.isArray(empTableForFm.rows)) {
+      const getClsRank = (clsRaw) => {
+        const c = String(clsRaw || '').trim().toUpperCase();
+        const exact = { SUP: 1, GF: 2, F: 3, 'GTO F': 4, JRY: 5, 'JRY OP': 6, WT: 7, GTO: 8, 'EO 1': 9, 'EO 2': 10 };
+        if (exact[c] !== undefined) return exact[c];
+        const m = c.match(/^AP\s*(\d+)$/);
+        if (m) return 18 - Math.min(7, Math.max(1, parseInt(m[1], 10)));
+        return 99;
+      };
+      const empLeadByCrew = {};
+      const empRankByCrew = {};
+      empTableForFm.rows.forEach(r => {
+        const name = String(r['Employee Name'] || r['Name'] || Object.values(r)[0] || '').trim();
+        if (!name) return;
+        const locL = String(r['Location'] || '').trim().toLowerCase();
+        const stL = String(r['Status'] || '').trim().toLowerCase();
+        if (locL.includes('previous') || stL.includes('previous') || stL.includes('terminated') || stL.includes('inactive')) return;
+        const crews = [
+          extractBaseCrew(r['Job Number'] || r['Job #'] || '').toLowerCase(),
+          extractBaseCrew(r['Secondary Job Number'] || r['Secondary Job #'] || '').toLowerCase()
+        ].filter(Boolean);
+        const isExplicitLead = ['yes', 'true', 'x', '1'].includes(String(r['Crew Lead'] || '').trim().toLowerCase());
+        const rank = getClsRank(r['Job Classification'] || r['Classification'] || '');
+        crews.forEach(cKey => {
+          if (crewForemanMap[cKey]) return;
+          if (isExplicitLead && !empLeadByCrew[cKey]) {
+            empLeadByCrew[cKey] = name;
+          }
+          if (!empRankByCrew[cKey] || rank < empRankByCrew[cKey].rank) {
+            empRankByCrew[cKey] = { name, rank };
+          }
+        });
+      });
+      Object.keys(empRankByCrew).forEach(cKey => {
+        if (!crewForemanMap[cKey]) {
+          crewForemanMap[cKey] = empLeadByCrew[cKey] || empRankByCrew[cKey].name;
+        }
+      });
+    }
+
+    const resolveJobNumLabel = (val) => {
+      const clean = String(val || '').trim();
+      if (!clean || !/^\d{2,4}[-.\s]/.test(clean)) return null;
+      const base = extractBaseCrew(clean).toLowerCase();
+      return crewForemanMap[base] || crewForemanMap[clean.toLowerCase()] || null;
+    };
+
+    Object.keys(snapshot.tables).forEach(tKey => {
+      if (!tKey.endsWith('_swaps')) return;
+      const tbl = snapshot.tables[tKey];
+      if (!tbl) return;
+      let tableFmHealed = false;
+
+      if (Array.isArray(tbl.rawGrid)) {
+        tbl.rawGrid.forEach(gr => {
+          if (!Array.isArray(gr) || gr.length === 0) return;
+          const rawCell = String(gr[0] || '');
+          const trimmed = rawCell.trim();
+          if (!trimmed) return;
+          if (trimmed.includes('👷') || trimmed.includes('👤') || trimmed.toLowerCase().startsWith('foreman:')) {
+            const label = trimmed.replace(/^[👷👤\s]+/u, '').replace(/^foreman:\s*/i, '').trim();
+            const resolvedFm = resolveJobNumLabel(label);
+            if (resolvedFm && resolvedFm !== label) {
+              const icon = trimmed.includes('👤') ? '👤' : '👷';
+              const indent = rawCell.match(/^(\s*)/)?.[1] || '';
+              gr[0] = `${indent}${icon} ${resolvedFm}`;
+              tableFmHealed = true;
+            }
+          }
+        });
+      }
+
+      if (Array.isArray(tbl.rows)) {
+        tbl.rows.forEach(r => {
+          if (!r) return;
+          const curFm = String(r._foreman || r['Foreman'] || '').trim();
+          const resolvedFm = resolveJobNumLabel(curFm);
+          if (resolvedFm && resolvedFm !== curFm) {
+            r._foreman = resolvedFm;
+            if ('Foreman' in r) r['Foreman'] = resolvedFm;
+            tableFmHealed = true;
+          }
+        });
+      }
+
+      if (tableFmHealed) {
+        dirtyTables.add(tKey);
+      }
+    });
+
     if (dirtyTables.size > 0) {
       if (!Array.isArray(this._lastHealDirtyTables)) this._lastHealDirtyTables = [];
       dirtyTables.forEach(t => {

@@ -1720,12 +1720,12 @@ class TripPlannerApp {
           </div>
           <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
             ${!isDone ? `
-              <button class="btn btn-primary" style="padding: 2px 7px; font-size: 10px; background: #10b981; border: none; font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.completeTrainingNeed(${JSON.stringify(tr).replace(/"/g, '&quot;')}, '${dateKey}')" title="Mark Training Complete">
-                ✅ Done
+              <button class="btn btn-secondary" style="padding: 2px 7px; font-size: 9.5px; color: #cbd5e1; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.35); font-weight: 600; cursor: pointer; border-radius: 3px; white-space: nowrap;" onmouseover="this.style.color='#34d399'; this.style.borderColor='rgba(16, 185, 129, 0.6)'; this.style.background='rgba(16, 185, 129, 0.15)';" onmouseout="this.style.color='#cbd5e1'; this.style.borderColor='rgba(148, 163, 184, 0.35)'; this.style.background='rgba(15, 23, 42, 0.75)';" onclick="event.stopPropagation(); window.tripPlanner.completeTrainingNeed(${JSON.stringify(tr).replace(/"/g, '&quot;')}, '${dateKey}')" title="Click to mark training complete">
+                ✓ Mark Done
               </button>
             ` : `
-              <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #a7f3d0; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.toggleScheduledTraining('${this.escapeJs(tr._trKey || tr.id)}', '${dateKey}')" title="Click to re-open">
-                ✓ Done
+              <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #86efac; background: rgba(16, 185, 129, 0.22); border: 1px solid rgba(16, 185, 129, 0.4); font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.toggleScheduledTraining('${this.escapeJs(tr._trKey || tr.id)}', '${dateKey}')" title="Completed — click to re-open">
+                ✅ Done
               </button>
             `}
             <button class="admin-only-control" style="background: none; border: none; color: #64748b; cursor: pointer; padding: 1px 4px; font-size: 12px; line-height: 1; border-radius: 3px;" onmouseover="this.style.color='#f87171'" onmouseout="this.style.color='#64748b'" onclick="event.stopPropagation(); window.tripPlanner.unscheduleTrainingNeed('${this.escapeJs(tr._trKey)}')" title="Remove from this day and return to sidebar">
@@ -11349,13 +11349,24 @@ class TripPlannerApp {
         const lead = cInfo.foreman || rawLead || 'Foreman';
         const location = cInfo.location || 'Helena';
         const status = String(r['Status'] || r['Training Status'] || '').trim();
-        const isCompleted = status.toLowerCase() === 'completed' || status.toLowerCase() === 'complete' || status.toLowerCase() === 'done';
+        const statusLower = status.toLowerCase();
+        if (statusLower === 'n/a' || statusLower === 'na' || statusLower === 'cancelled' || statusLower === 'canceled') {
+          return;
+        }
         const dateDone = String(r['Completion Date'] || r['Date Completed'] || r['Date'] || '').trim();
+        const hasValidDate = Boolean(dateDone && dateDone !== '-' && dateDone !== '—');
+        const isCompleted = statusLower === 'completed' || statusLower === 'complete' || statusLower === 'done' || hasValidDate;
         let attendees = String(r['Attendees'] || '').trim();
+        const isMakeupRow = curMonthIdx === 11 ||
+          /^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s*:\s*/i.test(topic) ||
+          String(r['Notes'] || '').toLowerCase().includes('makeup');
 
-        // Skip completed, on-hold, inactive, or invalid/untracked jobs if training is not completed
+        // Skip completed, on-hold, inactive, excluded (002-/005-), 0-person makeup, or untracked jobs if not completed
         if (!isCompleted) {
           const sigCrew = this.getSignificantJobNumber(crewId);
+          if (crewId.startsWith('002-') || crewId.startsWith('005-') || activeCrewId.startsWith('002-') || activeCrewId.startsWith('005-')) {
+            return;
+          }
           const jInfo = crewMap[sigCrew] || crewMap[crewId];
           if (!jInfo) {
             const directMembers = this.getCrewMembers(sigCrew || crewId);
@@ -11364,15 +11375,28 @@ class TripPlannerApp {
             }
           }
           const jStatus = String((jInfo && jInfo.status) || (cInfo && cInfo.jobStatus) || '').toLowerCase();
-          if (jStatus.includes('completed') || jStatus.includes('on hold') || jStatus === 'closed' || jStatus === 'inactive') {
+          if (jStatus.includes('completed') || jStatus.includes('on hold') || jStatus.includes('pending start') || jStatus === 'closed' || jStatus === 'inactive') {
             return;
           }
 
-          // If not completed yet, refresh attendees to current active crew members
+          // For makeup rows, respect 0-person guard & filtered makeup attendee list instead of overwriting with full crew
+          const rawSizeStr = String(r['Crew Size'] || r['Size'] || '').trim();
+          const parsedSize = rawSizeStr !== '' ? parseInt(rawSizeStr, 10) : NaN;
+          if (isMakeupRow && !isNaN(parsedSize) && parsedSize <= 0) {
+            return;
+          }
+
           const liveMembers = this.getCrewMembers(activeCrewId || crewId);
-          if (liveMembers && liveMembers.length > 0) {
+          if (!liveMembers || liveMembers.length === 0) {
+            if (!lead || lead === 'Foreman' || (this.isDepartedOrPreviousEmployee && this.isDepartedOrPreviousEmployee(lead))) {
+              return;
+            }
+          }
+          if (isMakeupRow && attendees) {
+            // Keep makeup-specific attendee list (only members who actually need the makeup)
+          } else if (liveMembers && liveMembers.length > 0) {
             attendees = liveMembers.map(m => m.name).join(', ');
-          } else if (!lead || lead === 'Foreman' || (this.isDepartedOrPreviousEmployee && this.isDepartedOrPreviousEmployee(lead))) {
+          } else if (!attendees) {
             return;
           }
         } else if (lead && lead !== 'Foreman' && lead !== 'Lead' && attendees) {
@@ -11421,6 +11445,7 @@ class TripPlannerApp {
           location: location,
           status: isCompleted ? 'Completed' : (isScheduled ? 'Scheduled' : (status || 'Pending')),
           isCompleted: isCompleted,
+          isMakeup: isMakeupRow,
           dateDone: dateDone,
           attendees: attendees,
           isScheduled: isScheduled,
@@ -11470,6 +11495,7 @@ class TripPlannerApp {
       trainings: filteredTrainings,
       crewGroups: Object.values(crewGroups),
       monthLabel: `${curMonthName} ${curYear}`,
+      isDecember: curMonthIdx === 11,
       pendingCount: pendingCount,
       totalCount: allMonthTrainings.length
     };
@@ -11483,6 +11509,7 @@ class TripPlannerApp {
     const countBadge = document.getElementById('training-needs-count-badge');
     const collapsedCountBadge = document.getElementById('collapsed-training-count-badge');
     const monthLabel = document.getElementById('training-month-label');
+    const decBanner = document.getElementById('training-december-makeup-banner');
     if (!list) return;
     list.innerHTML = '';
 
@@ -11490,6 +11517,9 @@ class TripPlannerApp {
 
     if (monthLabel) {
       monthLabel.textContent = data.monthLabel;
+    }
+    if (decBanner) {
+      decBanner.style.display = data.isDecember ? 'flex' : 'none';
     }
     if (countBadge) {
       countBadge.textContent = `${data.pendingCount} Due`;
@@ -11503,7 +11533,7 @@ class TripPlannerApp {
         <div style="padding: 30px 16px; text-align: center; color: var(--text-muted); font-size: 11.5px; background: rgba(0,0,0,0.15); border-radius: 8px; border: 1px dashed var(--border-color); margin-top: 10px;">
           <div style="font-size: 24px; margin-bottom: 8px;">🎓</div>
           <div style="font-weight: 700; color: #f1f5f9; margin-bottom: 4px; font-size: 12.5px;">All Trainings Completed!</div>
-          <div style="color: var(--text-secondary); line-height: 1.4;">No pending monthly safety training curriculum for ${data.monthLabel}.</div>
+          <div style="color: var(--text-secondary); line-height: 1.4;">${data.isDecember ? 'No pending makeup trainings for active crews in December.' : `No pending monthly safety training curriculum for ${data.monthLabel}.`}</div>
         </div>
       `;
       return;
@@ -11572,9 +11602,9 @@ class TripPlannerApp {
                 🎓 ${this.escapeHtml(tr.topic)}
               </div>
               <div style="display: flex; justify-content: space-between; align-items: center; font-size: 9.5px; color: #94a3b8; margin-top: 4px;">
-                <span>📅 ${this.escapeHtml(tr.month)}</span>
+                <span>${tr.isMakeup ? '🗓️ Makeup' : `📅 ${this.escapeHtml(tr.month)}`}</span>
                 <span style="color: ${isDone ? '#4ade80' : (isScheduled ? '#60a5fa' : '#facc15')}; font-weight: 700;">
-                  ${isDone ? `✅ Done ${tr.dateDone ? `(${this.escapeHtml(tr.dateDone)})` : ''}` : (isScheduled ? `⏳ Scheduled ${tr.scheduledDate ? `(${this.escapeHtml(this.formatDateKeyToSlash(tr.scheduledDate))})` : ''}` : '⏳ Pending')}
+                  ${isDone ? `✅ Completed ${tr.dateDone ? `(${this.escapeHtml(tr.dateDone)})` : ''}` : (isScheduled ? `📅 Scheduled ${tr.scheduledDate ? `(${this.escapeHtml(this.formatDateKeyToSlash(tr.scheduledDate))})` : ''}` : '⏳ Pending')}
                 </span>
               </div>
               ${tr.attendees ? `
@@ -11585,11 +11615,11 @@ class TripPlannerApp {
             </div>
             <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
               ${!isDone ? `
-                <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #34d399; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.completeTrainingNeed(${JSON.stringify(tr).replace(/"/g, '&quot;')})" title="Mark Training Completed">
-                  ✅ Done
+                <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #cbd5e1; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.35); font-weight: 600; cursor: pointer; border-radius: 3px; white-space: nowrap; transition: all 0.15s ease;" onmouseover="this.style.color='#34d399'; this.style.borderColor='rgba(16, 185, 129, 0.6)'; this.style.background='rgba(16, 185, 129, 0.15)';" onmouseout="this.style.color='#cbd5e1'; this.style.borderColor='rgba(148, 163, 184, 0.35)'; this.style.background='rgba(15, 23, 42, 0.75)';" onclick="event.stopPropagation(); window.tripPlanner.completeTrainingNeed(${JSON.stringify(tr).replace(/"/g, '&quot;')})" title="Click to mark this training completed">
+                  ✓ Mark Done
                 </button>
               ` : `
-                <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #a7f3d0; font-size: 8.5px; padding: 1px 4px;">✓ Done</span>
+                <span class="badge" style="background: rgba(16, 185, 129, 0.22); color: #86efac; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 8.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px;">✅ Done</span>
               `}
             </div>
           </div>
@@ -11756,8 +11786,8 @@ class TripPlannerApp {
           const oldStatus = targetRow['Status'] || targetRow['Training Status'] || '';
           const oldDate = targetRow['Completion Date'] || targetRow['Date Completed'] || '';
 
-          targetRow['Status'] = 'Completed';
-          targetRow['Training Status'] = 'Completed';
+          targetRow['Status'] = 'Complete';
+          targetRow['Training Status'] = 'Complete';
           targetRow['Completion Date'] = dateFormatted;
           targetRow['Date Completed'] = dateFormatted;
 
@@ -11772,7 +11802,7 @@ class TripPlannerApp {
           if (colDate === -1) colDate = 6;
 
           if (trainTable.rawGrid && trainTable.rawGrid[rowIdx - 1]) {
-            if (colStatus !== -1) trainTable.rawGrid[rowIdx - 1][colStatus - 1] = 'Completed';
+            if (colStatus !== -1) trainTable.rawGrid[rowIdx - 1][colStatus - 1] = 'Complete';
             if (colDate !== -1) trainTable.rawGrid[rowIdx - 1][colDate - 1] = dateFormatted;
           }
 
@@ -11783,7 +11813,7 @@ class TripPlannerApp {
             col: colStatus,
             header: headers[colStatus - 1] || 'Status',
             oldValue: oldStatus,
-            value: 'Completed'
+            value: 'Complete'
           });
 
           await this.db.addMutation({
@@ -11795,6 +11825,11 @@ class TripPlannerApp {
             oldValue: oldDate,
             value: dateFormatted
           });
+
+          // Two-way sync between December makeup rows and their original Jan-Nov month rows
+          if (window.sheetNavigator && typeof window.sheetNavigator.syncTrainingCompletionAcrossMonths === 'function') {
+            await window.sheetNavigator.syncTrainingCompletionAcrossMonths(targetRow, dateFormatted);
+          }
         }
       }
 
@@ -11840,6 +11875,9 @@ class TripPlannerApp {
 
       this.renderTrainingNeedsList();
       this.renderPlanner();
+      if (window.sheetNavigator && document.getElementById('training-view')?.classList.contains('active')) {
+        window.sheetNavigator.renderTraining();
+      }
       this.notifyAccomplishmentsModal();
       this.showToast(`🎓 Synced "${tr.topic}" completion for Crew ${tr.crewId} to Training Tracking`);
     } catch (err) {

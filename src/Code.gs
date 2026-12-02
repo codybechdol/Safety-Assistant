@@ -43949,58 +43949,18 @@ function generateSwaps(itemType) {
 
 
 
+    // Build authoritative Job Tracking foreman map (source of truth for swap foreman headers)
+    const jtForemanMap = _buildSwapJobTrackingForemanMap(ss);
+
     // Helper function to get foreman name for an employee's crew
-
     function getForemanForEmployee(employeeName) {
-
-      var empNameLower = employeeName.toString().trim().toLowerCase();
-
-      var empLocation = empLocationMap[empNameLower];
-
-      var empJobNum = empJobNumMap[empNameLower];
-
-      var empCrew = extractCrewNum(empJobNum);
-
-
-
-      if (!empCrew || !empLocation) {
-
-        return empCrew || 'Unknown';  // Return crew number if no foreman found
-
+      const empNameLower = employeeName.toString().trim().toLowerCase();
+      const empJobNum = empJobNumMap[empNameLower];
+      const empCrew = extractCrewNum(empJobNum);
+      if (!empCrew) {
+        return 'Unknown';
       }
-
-
-
-      // Search for foreman in same location and crew
-
-      var foremanName = null;
-
-      Object.keys(empMap).forEach(function(name) {
-
-        if (empLocationMap[name] === empLocation) {
-
-          var theirCrew = extractCrewNum(empJobNumMap[name]);
-
-          if (theirCrew === empCrew) {
-
-            var classification = empClassificationMap[name];
-
-            if (classification === 'F' || classification === 'GTO F') {
-
-              foremanName = empMap[name][0]; // Get proper-case name from row
-
-            }
-
-          }
-
-        }
-
-      });
-
-
-
-      return foremanName || empCrew || 'Unknown';  // Return foreman name, or crew number, or Unknown
-
+      return _resolveSwapCrewForeman(empCrew, jtForemanMap, employees, empHeaders);
     }
 
 
@@ -55585,6 +55545,133 @@ function handleBlanketPickListManualEdit(ss, swapSheet, blanketsSheet, editedRow
 
  */
 
+/**
+ * Builds a lowercase crew/job number -> authoritative Foreman map from the Job Tracking sheet
+ * (preferring Active jobs over Completed/On Hold).
+ */
+function _buildSwapJobTrackingForemanMap(ss) {
+  const map = {};
+  const activeFlags = {};
+  const invalidVals = { '': 1, 'yes': 1, 'no': 1, 'true': 1, 'false': 1, 'tbd': 1, 'unassigned': 1, 'none': 1, 'unknown': 1, 'n/a': 1, '—': 1, '-': 1 };
+  const jtSheet = ss ? ss.getSheetByName('Job Tracking') : null;
+  if (!jtSheet || jtSheet.getLastRow() < 2) return map;
+
+  const data = jtSheet.getDataRange().getValues();
+  const headers = data[0] || [];
+  let jobCol = 0;
+  let foremanCol = 2;
+  let statusCol = 9;
+  for (let h = 0; h < headers.length; h++) {
+    const hl = String(headers[h] || '').trim().toLowerCase();
+    if (hl === 'job number' || hl === 'job #' || hl === 'crew') jobCol = h;
+    if (hl === 'foreman' || hl === 'crew lead' || hl === 'lead') foremanCol = h;
+    if (hl === 'status' || hl === 'job status') statusCol = h;
+  }
+
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    const rawJob = String(row[jobCol] || '').trim();
+    if (!rawJob) continue;
+    const dotIdx = rawJob.lastIndexOf('.');
+    const baseCrew = dotIdx !== -1 ? rawJob.substring(0, dotIdx) : rawJob;
+    const fm = String(row[foremanCol] || '').trim();
+    if (!fm || invalidVals[fm.toLowerCase()]) continue;
+    const isActive = String(row[statusCol] || '').trim().toLowerCase() === 'active';
+    [baseCrew.toLowerCase(), rawJob.toLowerCase()].forEach(k => {
+      if (k && (!map[k] || (isActive && !activeFlags[k]))) {
+        map[k] = fm;
+        activeFlags[k] = isActive;
+      }
+    });
+  }
+  return map;
+}
+
+/**
+ * Resolves the authoritative Foreman name for a crew/job number:
+ * 1. Job Tracking Foreman (source of truth)
+ * 2. Explicit Crew Lead = Yes on Employees (checking both Job Number & Secondary Job Number)
+ * 3. Canonical classification hierarchy: SUP > GF > F > GTO F > JRY > JRY OP > WT > GTO > EO 1 > EO 2 > AP 7..1
+ * 4. Fallback to empCrew or 'Unknown'
+ */
+function _resolveSwapCrewForeman(empCrew, jtForemanMap, empRows2D, empHeaders) {
+  const crewClean = String(empCrew || '').trim();
+  if (!crewClean) return 'Unknown';
+  const crewLower = crewClean.toLowerCase();
+
+  if (jtForemanMap && jtForemanMap[crewLower]) {
+    return jtForemanMap[crewLower];
+  }
+
+  if (!Array.isArray(empRows2D) || empRows2D.length < 2) return crewClean;
+
+  const headers = Array.isArray(empHeaders) ? empHeaders : empRows2D[0];
+  let nameCol = 0;
+  let locCol = 2;
+  let jobCol = 3;
+  let secJobCol = -1;
+  let clsCol = 13;
+  let crewLeadCol = -1;
+  let statusCol = -1;
+
+  for (let h = 0; h < headers.length; h++) {
+    const hl = String(headers[h] || '').trim().toLowerCase();
+    if (hl === 'employee name' || hl === 'name') nameCol = h;
+    if (hl === 'location') locCol = h;
+    if (hl === 'job number' || hl === 'job #') jobCol = h;
+    if (hl === 'secondary job number' || hl === 'secondary job #') secJobCol = h;
+    if (hl === 'job classification' || hl === 'classification') clsCol = h;
+    if (hl === 'crew lead') crewLeadCol = h;
+    if (hl === 'status') statusCol = h;
+  }
+
+  const getRank = (clsRaw) => {
+    const c = String(clsRaw || '').trim().toUpperCase();
+    const exact = { SUP: 1, GF: 2, F: 3, 'GTO F': 4, JRY: 5, 'JRY OP': 6, WT: 7, GTO: 8, 'EO 1': 9, 'EO 2': 10 };
+    if (exact[c] !== undefined) return exact[c];
+    const m = c.match(/^AP\s*(\d+)$/);
+    if (m) return 18 - Math.min(7, Math.max(1, parseInt(m[1], 10)));
+    return 99;
+  };
+  const extractBase = (val) => {
+    const s = String(val || '').trim();
+    const d = s.lastIndexOf('.');
+    return (d !== -1 ? s.substring(0, d) : s).toLowerCase();
+  };
+
+  let explicitLead = null;
+  let bestRanked = null;
+  let bestRank = 999;
+
+  for (let i = 1; i < empRows2D.length; i++) {
+    const r = empRows2D[i];
+    const name = String(r[nameCol] || '').trim();
+    if (!name) continue;
+    const locL = String(r[locCol] || '').trim().toLowerCase();
+    const stL = statusCol !== -1 ? String(r[statusCol] || '').trim().toLowerCase() : '';
+    if (locL.indexOf('previous') !== -1 || stL.indexOf('previous') !== -1 || stL.indexOf('terminated') !== -1 || stL.indexOf('inactive') !== -1) {
+      continue;
+    }
+    const pCrew = extractBase(r[jobCol]);
+    const sCrew = secJobCol !== -1 ? extractBase(r[secJobCol]) : '';
+    if (pCrew !== crewLower && sCrew !== crewLower) continue;
+
+    if (!explicitLead && crewLeadCol !== -1) {
+      const clVal = String(r[crewLeadCol] || '').trim().toLowerCase();
+      if (clVal === 'yes' || clVal === 'true' || clVal === 'x' || clVal === '1') {
+        explicitLead = name;
+      }
+    }
+    const rank = getRank(r[clsCol]);
+    if (rank < bestRank) {
+      bestRank = rank;
+      bestRanked = name;
+    }
+  }
+
+  return explicitLead || bestRanked || crewClean;
+}
+
 function generateBlanketSwaps(silent) {
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -55748,55 +55835,16 @@ function generateBlanketSwaps(silent) {
 
 
   // Helper to get foreman name for an employee's crew
+  const jtForemanMap = _buildSwapJobTrackingForemanMap(ss);
 
   function getForemanForEmployee(employeeName) {
-
-    var empNameLower = employeeName.toString().trim().toLowerCase();
-
-    var empLocation = empLocationMap[empNameLower];
-
-    var empJobNum = empJobNumMap[empNameLower];
-
-    var empCrew = extractCrewNum(empJobNum);
-
-
-
-    if (!empCrew || !empLocation) {
-
-      return empCrew || 'Unknown';
-
+    const empNameLower = employeeName.toString().trim().toLowerCase();
+    const empJobNum = empJobNumMap[empNameLower];
+    const empCrew = extractCrewNum(empJobNum);
+    if (!empCrew) {
+      return 'Unknown';
     }
-
-
-
-    var foremanName = null;
-
-    Object.keys(empMap).forEach(function(name) {
-
-      if (empLocationMap[name] === empLocation) {
-
-        var theirCrew = extractCrewNum(empJobNumMap[name]);
-
-        if (theirCrew === empCrew) {
-
-          var classification = empClassificationMap[name];
-
-          if (classification === 'F' || classification === 'GTO F') {
-
-            foremanName = empMap[name][0];
-
-          }
-
-        }
-
-      }
-
-    });
-
-
-
-    return foremanName || empCrew || 'Unknown';
-
+    return _resolveSwapCrewForeman(empCrew, jtForemanMap, empData, empHeaders);
   }
 
 
@@ -56683,54 +56731,16 @@ function generateMackSwaps(silent) {
 
 
 
+  const jtForemanMap = _buildSwapJobTrackingForemanMap(ss);
+
   function getForemanForEmployee(employeeName) {
-
-    var empNameLower = employeeName.toString().trim().toLowerCase();
-
-    var empLocation = empLocationMap[empNameLower];
-
-    var empJobNum = empJobNumMap[empNameLower];
-
-    var empCrew = extractCrewNum(empJobNum);
-
-
-
-    if (!empCrew || !empLocation) {
-
-      return empCrew || 'Unknown';
-
+    const empNameLower = employeeName.toString().trim().toLowerCase();
+    const empJobNum = empJobNumMap[empNameLower];
+    const empCrew = extractCrewNum(empJobNum);
+    if (!empCrew) {
+      return 'Unknown';
     }
-
-
-
-    var foremanName = null;
-
-    Object.keys(empMap).forEach(function(name) {
-
-      if (empLocationMap[name] === empLocation) {
-
-        var theirCrew = extractCrewNum(empJobNumMap[name]);
-
-        if (theirCrew === empCrew) {
-
-          var classification = empClassificationMap[name];
-
-          if (classification === 'F' || classification === 'GTO F') {
-
-            foremanName = empMap[name][0];
-
-          }
-
-        }
-
-      }
-
-    });
-
-
-
-    return foremanName || empCrew || 'Unknown';
-
+    return _resolveSwapCrewForeman(empCrew, jtForemanMap, empData, empHeaders);
   }
 
 

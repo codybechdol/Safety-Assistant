@@ -2338,26 +2338,13 @@ function recalculateAllTrainingCompletionStatus() {
 }
 
 /**
- * Automatically checks and updates December catch-ups based on current month.
- * Runs on the 1st of each month via time-based trigger.
- * Can also be called manually.
+ * Legacy monthly trigger handler.
+ * December makeups are now managed exclusively by the Safety Assistant Desktop App
+ * ("Rebuild Dec Makeups" in Training Tracking / Trip Planner) to preserve Single Source
+ * of Truth and prevent overwriting FY-aliased completions or active-window rules.
  */
 function autoUpdateDecemberCatchUps() {
-  var today = new Date();
-  var currentMonth = today.getMonth() + 1; // 1-12
-
-  // Only run from February onwards (month 2+)
-  // This gives crews a chance to complete January training
-  if (currentMonth < 2) {
-    return;
-  }
-
-  // Run the update
-  try {
-    updateDecemberCatchUps();
-  } catch (e) {
-    Logger.log('autoUpdateDecemberCatchUps error: ' + e);
-  }
+  Logger.log('autoUpdateDecemberCatchUps skipped: December makeups are managed by the Safety Assistant Desktop App.');
 }
 
 /**
@@ -2594,6 +2581,7 @@ function updateDecemberCatchUps() {
   // Track incomplete training by crew (only for completed months)
   var incompleteByCrewMap = {};
   var decemberRowsToDelete = [];
+  var completedDecKeys = {};
 
   // Scan all training records
   for (var i = 2; i < data.length; i++) {
@@ -2602,11 +2590,18 @@ function updateDecemberCatchUps() {
     var topic = String(row[topicCol]).trim();
     var crew = String(row[crewCol]).trim();
     var status = String(row[statusCol]).trim();
+    var statusLower = status.toLowerCase();
     var completionDate = row[dateCol];
+    var hasCompDate = Boolean(completionDate && String(completionDate).trim() !== '' && String(completionDate).trim() !== '-' && String(completionDate).trim() !== '—');
+    var isResolved = hasCompDate || statusLower === 'complete' || statusLower === 'completed' || statusLower === 'done' || statusLower === 'n/a' || statusLower === 'na';
 
-    // Track December rows for deletion
+    // Preserve completed/N/A December rows; only replace pending December rows
     if (month === 'December') {
-      decemberRowsToDelete.push(i + 1); // +1 for 1-based row numbers
+      if (isResolved) {
+        completedDecKeys[crew + '|' + topic.toLowerCase()] = true;
+      } else {
+        decemberRowsToDelete.push(i + 1); // +1 for 1-based row numbers
+      }
       continue;
     }
 
@@ -2614,6 +2609,11 @@ function updateDecemberCatchUps() {
     var monthNum = monthNumbers[month];
     if (!monthNum || monthNum >= currentMonth) {
       continue; // Skip current and future months
+    }
+
+    // Exclude non-field placeholder/office prefixes (002-, 005-)
+    if (crew.indexOf('002-') === 0 || crew.indexOf('005-') === 0) {
+      continue;
     }
 
     // Check if crew still exists on Employees sheet
@@ -2624,8 +2624,8 @@ function updateDecemberCatchUps() {
 
     // Check if training is incomplete (past months only)
     if (crew) {
-      var isIncomplete = (!completionDate || completionDate === '') &&
-                        (status !== 'Complete' && status !== 'N/A');
+      var decemberTopicName = month + ': ' + topic;
+      var isIncomplete = !isResolved && !completedDecKeys[crew + '|' + decemberTopicName.toLowerCase()];
 
       if (isIncomplete) {
         if (!incompleteByCrewMap[crew]) {
@@ -2635,9 +2635,6 @@ function updateDecemberCatchUps() {
             topics: []
           };
         }
-
-        // Create descriptive topic name with month and original topic
-        var decemberTopicName = month + ': ' + topic;
 
         incompleteByCrewMap[crew].topics.push({
           month: month,
