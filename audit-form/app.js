@@ -147,6 +147,17 @@
     return isBareUnnumberedNA(val) || extractUnnumberedNAIndex(val) !== null;
   }
 
+  function renderNaQuickBtn(currentVal) {
+    const isNa = isAnyUnnumberedNA(currentVal);
+    return `<button type="button" class="na-quick-btn${isNa ? ' active' : ''}" data-na-toggle="f-item-num" aria-pressed="${isNa ? 'true' : 'false'}">${isNa ? '✓ Unnumbered (NA)' : 'Unnumbered (NA)'}</button>`;
+  }
+
+  function sanitizePartialNA(raw) {
+    const up = String(raw || '').trimStart().toUpperCase().replace(/\s+/g, '');
+    const m = up.match(/^N(?:\/?(?:A(?:-?\d{0,3})?)?)?/);
+    return m ? m[0] : '';
+  }
+
   // App state
   const state = {
     token: '',
@@ -974,10 +985,11 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>${isGlove ? 'Glove #' : 'Sleeve #'} <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(vals.itemNum)}
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="${isGlove ? 'e.g., 2045 or NA' : 'e.g., 1102 or NA'}"
+          <input type="text" id="f-item-num" class="field-input" inputmode="numeric" placeholder="${isGlove ? 'e.g., 2045' : 'e.g., 1102'}"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Numbers only (2–4 digits) — if stamped "MP ${isGlove ? '2045' : '1102'}", enter just <strong>${isGlove ? '2045' : '1102'}</strong>. Not numbered? Type <strong>NA</strong>.</div>
+          <div class="field-hint" id="f-item-hint">Numbers only (2–4 digits) — if stamped "MP ${isGlove ? '2045' : '1102'}", enter just <strong>${isGlove ? '2045' : '1102'}</strong>.</div>
         </div>
 
         <div class="field-group">
@@ -1036,13 +1048,14 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>Blanket # <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(rawItem)}
           </label>
           <div class="input-prefix-wrap">
             <span id="f-item-prefix" class="input-prefix-addon${isBlanketNA ? ' na-bypass' : ''}">${bPrefix}</span>
-            <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 104 or NA"
+            <input type="text" id="f-item-num" class="field-input" inputmode="numeric" placeholder="e.g., 104"
               value="${escapeHtml(displayBlanketNum)}" autocapitalize="characters">
           </div>
-          <div class="field-hint" id="f-item-prefix-hint">Prefix <strong>${bPrefix}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${bPrefix}104</strong>), or type <strong>NA</strong>.</div>
+          <div class="field-hint" id="f-item-prefix-hint">Prefix <strong>${bPrefix}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${bPrefix}104</strong>).</div>
         </div>
 
         <div class="field-group">
@@ -1070,10 +1083,11 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>MACK # (ESL ID) <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(vals.itemNum)}
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 6497638 or NA"
+          <input type="text" id="f-item-num" class="field-input" inputmode="numeric" placeholder="e.g., 6497638"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Numbers only (ESL ID printed on jumper). Not numbered? Type <strong>NA</strong>.</div>
+          <div class="field-hint" id="f-item-hint">Numbers only (ESL ID printed on jumper).</div>
         </div>
 
         <div class="field-group">
@@ -1127,16 +1141,17 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>${isHV ? 'HV Tester #' : 'Phasing Set #'} <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(vals.itemNum)}
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="${isHV ? 'e.g., 2004-D, 2009-T, 2012-D&T, or NA' : 'e.g., 1006 or NA'}"
+          <input type="text" id="f-item-num" class="field-input" ${isHV ? '' : 'inputmode="numeric"'} placeholder="${isHV ? 'e.g., 2004-D, 2009-T, 2012-D&T' : 'e.g., 1006'}"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
           ${isHV ? `
             <div class="chip-row" data-suffix-target="f-item-num">
               ${['-D', '-T', '-D&T'].map((s) => `<button type="button" class="quick-chip" data-suffix-val="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join('')}
             </div>
-            <div class="field-hint">Format: <strong>####-(Letter)</strong> (e.g., <strong>2004-D</strong>, <strong>2009-T</strong>, <strong>2012-D&amp;T</strong> — drop "HV"). Not numbered? Type <strong>NA</strong>.</div>
+            <div class="field-hint" id="f-item-hint">Format: <strong>####-(Letter)</strong> (e.g., <strong>2004-D</strong>, <strong>2009-T</strong>, <strong>2012-D&amp;T</strong> — omit "HV").</div>
           ` : `
-            <div class="field-hint">Numbers only (e.g., <strong>1006</strong> — omit letters/prefixes). Not numbered? Type <strong>NA</strong>.</div>
+            <div class="field-hint" id="f-item-hint">Numbers only (e.g., <strong>1006</strong> — omit letters/prefixes).</div>
           `}
         </div>
 
@@ -1196,10 +1211,11 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>Serial # <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(aedSerialVal)}
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 4434469 or NA"
+          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 4434469"
             value="${escapeHtml(aedSerialVal)}" autocapitalize="characters">
-          <div class="field-hint">Enter the AED Serial # printed on the unit (NOT the truck #). Unreadable? Type <strong>NA</strong>.</div>
+          <div class="field-hint" id="f-item-hint">Enter the AED Serial # printed on the unit (NOT the truck #).</div>
         </div>
 
         <div class="field-group">
@@ -1248,10 +1264,11 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>Serial # / Ground # <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(vals.itemNum)}
           </label>
-          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., OH-101, UG15-101, or NA"
+          <input type="text" id="f-item-num" class="field-input" placeholder="e.g., OH-101, UG15-101"
             value="${escapeHtml(vals.itemNum || '')}" autocapitalize="characters">
-          <div class="field-hint">Not numbered? Type <strong>NA</strong> (auto-numbers NA1, NA2...)</div>
+          <div class="field-hint" id="f-item-hint">Not numbered? Tap <strong>Unnumbered (NA)</strong> or type <strong>NA</strong>.</div>
         </div>
 
         <div class="field-group">
@@ -1331,13 +1348,14 @@
         <div class="field-group">
           <label class="field-label" for="f-item-num">
             <span>Stick # <span class="field-req">*</span></span>
+            ${renderNaQuickBtn(rawItem)}
           </label>
           <div class="input-prefix-wrap">
             <span id="f-item-prefix" class="input-prefix-addon${isStickNA ? ' na-bypass' : ''}">${hsPrefix}-</span>
-            <input type="text" id="f-item-num" class="field-input" placeholder="e.g., 101 or NA"
+            <input type="text" id="f-item-num" class="field-input" inputmode="numeric" placeholder="e.g., 101"
               value="${escapeHtml(displayStickNum)}" autocapitalize="characters">
           </div>
-          <div class="field-hint" id="f-item-prefix-hint">Prefix <strong>${hsPrefix}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${hsPrefix}-101</strong>), or type <strong>NA</strong>.</div>
+          <div class="field-hint" id="f-item-prefix-hint">Prefix <strong>${hsPrefix}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${hsPrefix}-101</strong>).</div>
         </div>
 
         <div class="field-group">
@@ -1772,37 +1790,106 @@
       });
     });
 
-    // Auto-prefix behavior for Blankets (B/S) and Hot Sticks (SH-/EX-/HC-/SW-):
-    // If foreman types the prefix out of habit, switch Type automatically & keep only the number.
-    // If foreman types NA, visually bypass the prefix addon.
-    if (catKey === 'blankets' || catKey === 'hot_sticks') {
+    // 1-tap "Unnumbered (NA)" toggle buttons
+    const syncNaUiState = (valStr) => {
+      const isNa = /^n\s*\/?\s*a/i.test(String(valStr || '').trim());
+      const prefixEl = document.getElementById('f-item-prefix');
+      if (prefixEl) prefixEl.classList.toggle('na-bypass', isNa);
+      document.querySelectorAll('[data-na-toggle="f-item-num"]').forEach((btn) => {
+        btn.classList.toggle('active', isNa);
+        btn.setAttribute('aria-pressed', isNa ? 'true' : 'false');
+        btn.textContent = isNa ? '✓ Unnumbered (NA)' : 'Unnumbered (NA)';
+      });
+    };
+
+    document.querySelectorAll('[data-na-toggle="f-item-num"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const itemInput = document.getElementById('f-item-num');
+        if (!itemInput) return;
+        const currentlyNa = /^n\s*\/?\s*a/i.test(String(itemInput.value || '').trim());
+        itemInput.value = currentlyNa ? '' : 'NA';
+        syncNaUiState(itemInput.value);
+        if (currentlyNa) itemInput.focus();
+      });
+    });
+
+    // Live keystroke format enforcement on #f-item-num (blocks MP, HV, letters, spaces as you type)
+    const isVehicleBasedCat = (catKey === 'fire_extinguishers' || catKey === 'first_aid_kits');
+    if (!isVehicleBasedCat) {
       const itemInput = document.getElementById('f-item-num');
       const typeHidden = document.getElementById('f-type');
       const prefixEl = document.getElementById('f-item-prefix');
-      const hintEl = document.getElementById('f-item-prefix-hint');
-      if (itemInput && typeHidden) {
+      const hintEl = document.getElementById('f-item-prefix-hint') || document.getElementById('f-item-hint');
+      const originalHintHtml = hintEl ? hintEl.innerHTML : '';
+      let hintTimer = null;
+
+      const flashFormatNotice = (msg) => {
+        if (!hintEl) return;
+        clearTimeout(hintTimer);
+        hintEl.textContent = msg;
+        hintEl.classList.add('warn-flash');
+        hintTimer = setTimeout(() => {
+          hintEl.classList.remove('warn-flash');
+          if (catKey === 'blankets' && typeHidden) {
+            const p = BLANKET_PREFIX_MAP[typeHidden.value] || 'B';
+            hintEl.innerHTML = `Prefix <strong>${p}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${p}104</strong>).`;
+          } else if (catKey === 'hot_sticks' && typeHidden) {
+            const p = getHotStickPrefix(typeHidden.value);
+            hintEl.innerHTML = `Prefix <strong>${p}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${p}-101</strong>).`;
+          } else {
+            hintEl.innerHTML = originalHintHtml;
+          }
+        }, 2200);
+      };
+
+      if (itemInput) {
         itemInput.addEventListener('input', () => {
           const raw = itemInput.value;
-          const trimmed = raw.trim();
-          if (prefixEl) {
-            prefixEl.classList.toggle('na-bypass', /^n\s*\/?\s*a/i.test(trimmed));
+          const trimmedStart = raw.trimStart();
+
+          // Allow typing NA / N/A / NA# in any category
+          if (/^n/i.test(trimmedStart)) {
+            const cleanedNa = sanitizePartialNA(trimmedStart);
+            if (cleanedNa !== raw) itemInput.value = cleanedNa;
+            syncNaUiState(itemInput.value);
+            return;
           }
-          if (catKey === 'blankets') {
-            const bm = trimmed.match(/^([bs])[-\s]*(\d.*)$/i);
-            if (bm) {
-              const detected = bm[1].toUpperCase() === 'S' ? 'Split' : 'Regular';
+
+          if (catKey === 'gloves' || catKey === 'sleeves') {
+            const cleaned = raw.replace(/\D/g, '').slice(0, 4);
+            if (cleaned !== raw) {
+              itemInput.value = cleaned;
+              if (/[a-z]/i.test(raw)) {
+                flashFormatNotice('Numbers only (2–4 digits) — do not enter "MP" or letters.');
+              } else if (raw.replace(/\D/g, '').length > 4) {
+                flashFormatNotice('Maximum 4 digits allowed.');
+              }
+            }
+          } else if (catKey === 'blankets') {
+            const trimmed = raw.trim();
+            if (/^[bs]/i.test(trimmed) && typeHidden) {
+              const detected = trimmed[0].toUpperCase() === 'S' ? 'Split' : 'Regular';
               const pfx = BLANKET_PREFIX_MAP[detected];
               typeHidden.value = detected;
               document.querySelectorAll('[data-seg-target="f-type"] .seg-btn').forEach((b) => {
                 b.classList.toggle('active', b.dataset.segVal === detected);
               });
               if (prefixEl) prefixEl.textContent = pfx;
-              if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${pfx}104</strong>), or type <strong>NA</strong>.`;
-              itemInput.value = bm[2];
+              if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}</strong> is added automatically — enter numbers only (e.g., <strong>104</strong> → <strong>${pfx}104</strong>).`;
+              itemInput.value = trimmed.slice(1).replace(/\D/g, '').slice(0, 4);
+            } else {
+              const cleaned = raw.replace(/\D/g, '').slice(0, 4);
+              if (cleaned !== raw) {
+                itemInput.value = cleaned;
+                if (/[a-z]/i.test(raw)) {
+                  flashFormatNotice('Numbers only — the B or S prefix is added automatically.');
+                }
+              }
             }
           } else if (catKey === 'hot_sticks') {
-            const sm = trimmed.match(/^(sh|ex|hc|sw)[-\s]*(\d.*)$/i);
-            if (sm) {
+            const trimmed = raw.trim();
+            const sm = trimmed.match(/^(sh|ex|hc|sw)[-\s]*(\d*)$/i);
+            if (sm && typeHidden) {
               const pfx = sm[1].toUpperCase();
               const hit = HOT_STICK_TYPES.find((t) => t.prefix === pfx);
               if (hit) {
@@ -1811,11 +1898,67 @@
                   b.classList.toggle('active', b.dataset.segVal === hit.value);
                 });
                 if (prefixEl) prefixEl.textContent = `${pfx}-`;
-                if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${pfx}-101</strong>), or type <strong>NA</strong>.`;
-                itemInput.value = sm[2];
+                if (hintEl) hintEl.innerHTML = `Prefix <strong>${pfx}-</strong> is added automatically — enter numbers only (e.g., <strong>101</strong> → <strong>${pfx}-101</strong>).`;
+                itemInput.value = sm[2].slice(0, 4);
+              }
+            } else {
+              const cleaned = raw.replace(/\D/g, '').slice(0, 4);
+              if (cleaned !== raw) {
+                itemInput.value = cleaned;
+                if (/[a-z]/i.test(raw)) {
+                  flashFormatNotice('Numbers only — the stick type prefix is added automatically.');
+                }
               }
             }
+          } else if (catKey === 'phasing_sets') {
+            const cleaned = raw.replace(/\D/g, '').slice(0, 6);
+            if (cleaned !== raw) {
+              itemInput.value = cleaned;
+              if (/[a-z]/i.test(raw)) {
+                flashFormatNotice('Numbers only — omit any letters or prefixes.');
+              }
+            }
+          } else if (catKey === 'macks') {
+            const cleaned = raw.replace(/\D/g, '').slice(0, 10);
+            if (cleaned !== raw) {
+              itemInput.value = cleaned;
+              if (/[a-z]/i.test(raw)) {
+                flashFormatNotice('Numbers only (ESL ID printed on jumper).');
+              }
+            }
+          } else if (catKey === 'hv_testers') {
+            const hadHv = /^h(?:v)?[\s#-]?/i.test(trimmedStart);
+            let work = trimmedStart.replace(/^h(?:v)?[\s#-]*/i, '').toUpperCase().replace(/\s+/g, '');
+            const dm = work.match(/^(\d{0,4})(.*)$/);
+            const digits = dm ? dm[1] : '';
+            let rest = dm ? dm[2] : '';
+            let cleaned = digits;
+            if (digits.length > 0 && rest.length > 0) {
+              const hasDash = rest.startsWith('-');
+              const afterDash = (hasDash ? rest.slice(1) : rest).replace(/[^A-Z&]/g, '');
+              if (afterDash.length === 0) {
+                cleaned = hasDash ? `${digits}-` : digits;
+              } else if (afterDash.startsWith('D&T')) {
+                cleaned = `${digits}-D&T`;
+              } else if (afterDash.startsWith('D&')) {
+                cleaned = `${digits}-D&`;
+              } else {
+                const firstLetter = afterDash.replace(/[^A-Z]/g, '').charAt(0);
+                cleaned = firstLetter ? `${digits}-${firstLetter}` : (hasDash ? `${digits}-` : digits);
+              }
+            }
+            if (cleaned !== raw) {
+              itemInput.value = cleaned;
+              if (hadHv) {
+                flashFormatNotice('Omit "HV" — enter numbers followed by -D, -T, or -D&T.');
+              }
+            }
+          } else if (catKey === 'aed') {
+            const cleaned = raw.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+            if (cleaned !== raw) itemInput.value = cleaned;
           }
+
+          syncNaUiState(itemInput.value);
         });
       }
     }

@@ -1244,3 +1244,33 @@ html, body {
   color: #b91c1c;
   margin-bottom: 14px;
 }
+
+.na-quick-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.na-quick-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary-dark);
+}
+
+.na-quick-btn.active {
+  background: #eff6ff;
+  border-color: var(--primary);
+  color: var(--primary-dark);
+}
+
+.field-hint.warn-flash {
+  color: #b45309;
+  font-weight: 700;
+}
