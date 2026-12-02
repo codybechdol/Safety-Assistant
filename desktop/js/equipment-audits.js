@@ -2831,6 +2831,16 @@ END $$;`;
     return newChgOut;
   }
 
+  getAuditReportDateMdy(req, sub = null) {
+    const subObj = sub || (req && req.id ? this.submissionsByReqId.get(req.id) : null);
+    const rawIso = (subObj && (subObj.submitted_at || subObj.draft_saved_at || subObj.created_at)) ||
+      (req && (req.sent_at || req.created_at)) || '';
+    if (!rawIso) return this.getLocalTodayMdy();
+    const d = new Date(rawIso);
+    if (isNaN(d.getTime())) return this.getLocalTodayMdy();
+    return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
+  }
+
   async pushReplacementToSafetyEquipmentNeeds(catKey, req, reported, canonicalVehNum) {
     if (!this.db || !reported) return false;
     const isAed = catKey === 'aed';
@@ -2839,6 +2849,8 @@ END $$;`;
     const idClean = String(canonicalVehNum || reported.itemNum || reported.serialNum || '').trim();
     const jobNum = String(req.job_number || '').trim();
     const todayMdy = this.getLocalTodayMdy();
+    const reportDateMdy = this.getAuditReportDateMdy(req);
+    const auditSourceId = req && req.id ? `audit:${req.id}` : '';
 
     // Avoid inserting a duplicate open Safety Equipment Needs row
     const needsTable = this.db.getTable('safety_equipment_needs');
@@ -2867,7 +2879,7 @@ END $$;`;
       const noteExtra = reported.notes ? ` • Note: ${reported.notes}` : '';
       const aedLabel = idClean ? `AED #${idClean}${modelTxt}` : `AED${modelTxt}`;
       needRow = {
-        'Report Date': todayMdy,
+        'Report Date': reportDateMdy,
         'Received Date': todayMdy,
         'Job Number': jobNum,
         'Foreman': req.foreman_name || '',
@@ -2875,6 +2887,7 @@ END $$;`;
         'Vehicle Number': '',
         'Equipment Type': 'AED',
         'Issue Description': 'Needs AED Battery',
+        'Source Email ID': auditSourceId,
         'Notes': `${aedLabel} needs replacement battery${noteExtra} (Equipment Audit: ${req.campaign_name || 'Crew Audit'})`,
         'Status': 'Needs Attention',
         'Report Type': 'Equipment Audit'
@@ -2892,7 +2905,7 @@ END $$;`;
       const issueDesc = `${cond}${sizeTxt}${detailStr ? ` — ${detailStr}` : ''}`;
 
       needRow = {
-        'Report Date': todayMdy,
+        'Report Date': reportDateMdy,
         'Received Date': todayMdy,
         'Job Number': jobNum,
         'Foreman': req.foreman_name || '',
@@ -2900,6 +2913,7 @@ END $$;`;
         'Vehicle Number': idClean,
         'Equipment Type': equipType,
         'Issue Description': issueDesc,
+        'Source Email ID': auditSourceId,
         'Notes': `${issueDesc} (Equipment Audit: ${req.campaign_name || 'Crew Audit'})`,
         'Status': 'Needs Attention',
         'Report Type': 'Equipment Audit'
@@ -3758,29 +3772,433 @@ END $$;`;
     `;
   }
 
-  printArchivedAudit(requestId) {
+  async ensureDataLoaded(force = false) {
+    if (!force && Array.isArray(this.requests) && this.requests.length > 0) return true;
+    if (this._ensureLoadPromise) return this._ensureLoadPromise;
+    this._ensureLoadPromise = (async () => {
+      try {
+        await this.refreshData({ silent: true });
+        return true;
+      } catch (err) {
+        console.warn('[EquipmentAudits] ensureDataLoaded warning:', err);
+        return false;
+      } finally {
+        this._ensureLoadPromise = null;
+      }
+    })();
+    return this._ensureLoadPromise;
+  }
+
+  getAuditsSummaryForReportCards() {
+    const reqs = Array.isArray(this.requests) ? this.requests : [];
+    const out = [];
+    reqs.forEach((req) => {
+      if (!req || this.getShopAuditPoolConfig(req)) return;
+      const sub = this.submissionsByReqId.get(req.id) || null;
+      const isArchived = req.status === 'archived';
+      const isSubmitted = req.status === 'submitted' || Boolean(sub && sub.submitted_at);
+      const payload = (sub && (sub.submitted_payload || sub.draft_payload)) || {};
+      const itemsByCat = (payload && payload.items) || {};
+      let payloadCount = 0;
+      Object.values(itemsByCat).forEach((arr) => { if (Array.isArray(arr)) payloadCount += arr.length; });
+      const itemCount = sub
+        ? Math.max(Number(sub.submitted_item_count || 0), Number(sub.draft_item_count || 0), payloadCount)
+        : 0;
+      const isDraft = !isArchived && !isSubmitted && (req.status === 'in_progress' || itemCount > 0 || Boolean(sub && sub.draft_saved_at));
+      // Only include audits that have activity (draft, submitted, or archived)
+      if (!isArchived && !isSubmitted && !isDraft) return;
+
+      const snap = (isArchived && sub && sub.reconciliation_summary && sub.reconciliation_summary.counts)
+        ? sub.reconciliation_summary.counts
+        : null;
+      const dateIso = (sub && (sub.submitted_at || sub.draft_saved_at || sub.created_at)) || req.sent_at || req.created_at || '';
+      const d = dateIso ? new Date(dateIso) : null;
+      const validDate = d && !isNaN(d.getTime()) ? d : null;
+      const dateStr = validDate
+        ? `${String(validDate.getMonth() + 1).padStart(2, '0')}/${String(validDate.getDate()).padStart(2, '0')}/${validDate.getFullYear()}`
+        : '';
+
+      const rawJob = String(req.job_number || '').trim();
+      const baseJobMatch = rawJob.match(/^(\d{3}-\d{2})/);
+      const baseJob = baseJobMatch ? baseJobMatch[1] : rawJob;
+
+      out.push({
+        id: req.id,
+        jobNumber: rawJob,
+        baseJobNumber: baseJob,
+        foremanName: String(req.foreman_name || '').trim(),
+        location: String(req.location || '').trim(),
+        campaignName: String(req.campaign_name || 'Crew Equipment Audit').trim(),
+        status: isArchived ? 'archived' : (isSubmitted ? 'submitted' : 'draft'),
+        isDraft,
+        isSubmitted,
+        isArchived,
+        date: validDate,
+        dateIso,
+        dateStr,
+        itemCount,
+        counts: snap || null,
+        submittedBy: (sub && sub.submitted_by_name) || req.foreman_name || '',
+        auditorNotes: (sub && sub.auditor_notes) || ''
+      });
+    });
+    return out;
+  }
+
+  buildAuditReportData(req, sub) {
+    const isArchived = req.status === 'archived';
+    const isSubmitted = req.status === 'submitted' || Boolean(sub && sub.submitted_at);
+    const payload = (sub && (sub.submitted_payload || sub.draft_payload)) || {};
+    const itemsByCat = (payload && payload.items) || {};
+    const noneConfirmed = (payload && payload.noneConfirmed) || {};
+
+    let counts = { matched: 0, discrepancy: 0, wrong_crew: 0, missing: 0, new_item: 0, totalReported: 0 };
+    let items = [];
+
+    if (isArchived && sub && sub.reconciliation_summary && Array.isArray(sub.reconciliation_summary.items)) {
+      counts = sub.reconciliation_summary.counts || counts;
+      items = sub.reconciliation_summary.items;
+    } else if (sub) {
+      const rec = this.reconcileAudit(req, sub);
+      counts = rec.counts;
+      items = rec.results.map((r) => ({
+        key: r.key,
+        bucket: r.bucket,
+        catKey: r.catKey,
+        catLabel: r.catLabel,
+        catIcon: r.catIcon,
+        itemNum: r.itemNum,
+        isVehicleBased: Boolean(r.isVehicleBased),
+        needsAedBatteryPush: Boolean(r.needsAedBatteryPush),
+        needsSafetyNeedPush: Boolean(r.needsSafetyNeedPush),
+        diffs: r.diffs || [],
+        reported: r.reported || null,
+        appAssignedTo: r.appRow ? (r.appRow['Assigned To'] || '') : ''
+      }));
+    }
+
+    const categorySummary = this.CATEGORIES
+      .filter((c) => !(this.getShopAuditPoolConfig(req) && c.fieldOnly))
+      .map((c) => {
+        const list = Array.isArray(itemsByCat[c.key]) ? itemsByCat[c.key] : [];
+        return {
+          key: c.key,
+          label: c.label,
+          icon: c.icon,
+          count: list.length,
+          noneConfirmed: Boolean(noneConfirmed[c.key]) && list.length === 0
+        };
+      });
+
+    const isDraft = !isArchived && !isSubmitted;
+    const statusLabel = isArchived
+      ? 'Archived (Completed)'
+      : (isSubmitted ? 'Submitted (Pending Review)' : 'Draft — In Progress');
+
+    return {
+      req,
+      sub,
+      isArchived,
+      isSubmitted,
+      isDraft,
+      statusLabel,
+      counts,
+      items,
+      categorySummary,
+      actions: Array.isArray(sub?.applied_actions) ? sub.applied_actions : [],
+      auditorNotes: (sub && sub.auditor_notes) || ''
+    };
+  }
+
+  formatAuditItemDetails(it) {
+    const parts = [];
+    if (it.diffs && it.diffs.length > 0) {
+      parts.push(it.diffs.map((d) => `${d.label}: ${d.appValue} → ${d.displayReportedValue || d.reportedValue}`).join('; '));
+    }
+    const r = it.reported;
+    if (r) {
+      if (r.employeeName && !parts.some((p) => p.includes(r.employeeName))) parts.push(r.employeeName);
+      if (r.type) parts.push(r.type);
+      if (r.model) parts.push(r.model);
+      if (r.size) parts.push(`Size ${r.size}`);
+      if (r.itemClass !== undefined && r.itemClass !== null && String(r.itemClass).trim() !== '') parts.push(`Class ${r.itemClass}`);
+      if (r.kv) parts.push(r.kv);
+      if (r.length) parts.push(r.length);
+      if (r.condition) parts.push(r.condition);
+      if (r.reason) parts.push(r.reason);
+      if (r.needsBattery === 'Yes' || r.needsBattery === true) parts.push('🔋 Needs Battery');
+      else if (r.needsBattery === 'No' || r.needsBattery === false) parts.push('Battery OK');
+      if (r.testDate) parts.push(`Tested ${this.isMissingDateValue(r.testDate) ? 'None (OVERDUE)' : this.toSheetDate(r.testDate)}`);
+      if (r.calibrationDate) parts.push(`Cal ${this.isMissingDateValue(r.calibrationDate) ? 'None (OVERDUE)' : this.toSheetDate(r.calibrationDate)}`);
+      if (r.padExpiration) parts.push(`Pads Exp ${this.toSheetDate(r.padExpiration)}`);
+      if (r.notes) parts.push(`Note: ${r.notes}`);
+    } else if (it.appAssignedTo) {
+      parts.push(`App shows: ${it.appAssignedTo}`);
+    }
+    return parts.filter(Boolean).join(' • ') || '—';
+  }
+
+  async openAuditReportModal(opts = {}) {
+    await this.ensureDataLoaded();
+
+    const { requestId = '', jobNumber = '', foremanName = '', campaignName = '', highlightUnit = '', highlightEquipType = '' } = opts || {};
+    let req = requestId ? this.requests.find((r) => r.id === requestId) : null;
+
+    if (!req) {
+      const normJob = (j) => {
+        const s = String(j || '').trim().toLowerCase();
+        const m = s.match(/^(\d{3}-\d{2})/);
+        return m ? m[1] : s;
+      };
+      const targetJob = normJob(jobNumber);
+      const targetForeman = this.normPerson(foremanName);
+      const targetCampaign = String(campaignName || '').trim().toLowerCase();
+
+      const scored = this.requests
+        .filter((r) => r && !this.getShopAuditPoolConfig(r))
+        .map((r) => {
+          let score = 0;
+          if (targetJob && normJob(r.job_number) === targetJob) score += 10;
+          if (targetForeman && this.normPerson(r.foreman_name) === targetForeman) score += 6;
+          if (targetCampaign && String(r.campaign_name || '').trim().toLowerCase() === targetCampaign) score += 8;
+          if (this.submissionsByReqId.has(r.id)) score += 3;
+          return { req: r, score };
+        })
+        .filter((x) => x.score >= 6)
+        .sort((a, b) => b.score - a.score);
+
+      if (scored.length > 0) req = scored[0].req;
+    }
+
+    if (!req) {
+      this.toast('⚠️ Could not locate the matching Equipment Audit record.', 'warning');
+      return;
+    }
+
+    const sub = this.submissionsByReqId.get(req.id) || null;
+    const report = this.buildAuditReportData(req, sub);
+
+    const existing = document.getElementById('eq-audit-report-viewer-modal');
+    if (existing) existing.remove();
+
+    const bucketLabelMap = {
+      matched: { label: 'Matched', color: '#34d399', bg: 'rgba(16,185,129,0.16)' },
+      discrepancy: { label: 'Update / Need', color: '#fde047', bg: 'rgba(234,179,8,0.16)' },
+      wrong_crew: { label: 'Wrong Crew', color: '#fdba74', bg: 'rgba(249,115,22,0.16)' },
+      missing: { label: 'Missing', color: '#fca5a5', bg: 'rgba(239,68,68,0.16)' },
+      new_item: { label: 'New Item', color: '#93c5fd', bg: 'rgba(59,130,246,0.16)' }
+    };
+
+    const normUnit = this.normVehicleId(highlightUnit);
+    const normEqType = String(highlightEquipType || '').trim().toLowerCase();
+
+    const statusBadge = report.isArchived
+      ? `<span style="font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:rgba(168,85,247,0.22);border:1px solid rgba(192,132,252,0.5);color:#e9d5ff;">🗄️ Archived</span>`
+      : (report.isSubmitted
+        ? `<span style="font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:rgba(16,185,129,0.22);border:1px solid rgba(52,211,153,0.5);color:#a7f3d0;">📥 Submitted</span>`
+        : `<span style="font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:rgba(245,158,11,0.22);border:1px solid rgba(251,191,36,0.55);color:#fde68a;">📝 Draft — In Progress</span>`);
+
+    const c = report.counts || {};
+    const modal = document.createElement('div');
+    modal.id = 'eq-audit-report-viewer-modal';
+    // NOTE: Do NOT use .modal-overlay class here because app.css sets pointer-events: none on .modal-overlay
+    modal.style.cssText = 'position:fixed;inset:0;z-index:16000;background:rgba(2,6,23,0.78);display:flex;align-items:center;justify-content:center;padding:16px;pointer-events:auto;';
+
+    const escReqId = this.escapeJs(req.id);
+    modal.innerHTML = `
+      <div class="modal-box" style="width:100%;max-width:920px;max-height:90vh;background:#0f172a;border:1px solid rgba(139,92,246,0.45);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.65);pointer-events:auto;">
+        <div style="padding:14px 18px;background:linear-gradient(135deg,#1e1b4b 0%,#4c1d95 100%);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-shrink:0;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3 style="margin:0;font-size:16px;font-weight:800;color:#ffffff;">📋 Equipment Audit Report — ${this.escapeHtml(req.foreman_name)}</h3>
+              ${statusBadge}
+            </div>
+            <div style="font-size:12px;color:#cbd5e1;margin-top:4px;">
+              Job <strong>${this.escapeHtml(req.job_number || 'N/A')}</strong>${req.location ? ` • 📍 ${this.escapeHtml(req.location)}` : ''} • ${this.escapeHtml(req.campaign_name || 'Crew Equipment Audit')}
+            </div>
+          </div>
+          <button type="button" style="background:none;border:none;color:#ffffff;font-size:24px;cursor:pointer;line-height:1;" onclick="document.getElementById('eq-audit-report-viewer-modal')?.remove()">&times;</button>
+        </div>
+
+        <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1;min-height:0;">
+          ${report.isDraft ? `
+            <div style="background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.45);border-radius:8px;padding:9px 12px;font-size:12px;color:#fde68a;">
+              <strong>📝 Draft Audit In Progress:</strong> The crew has not clicked final Submit yet. Showing live entries saved so far${sub?.draft_saved_at ? ` (last saved ${this.escapeHtml(this.formatShortDateTime(sub.draft_saved_at))})` : ''}.
+            </div>
+          ` : ''}
+
+          <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:#cbd5e1;background:rgba(30,41,59,0.75);border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;">
+            <span><strong>Started / Sent:</strong> ${this.escapeHtml(this.formatShortDateTime(req.sent_at || req.created_at) || '—')}</span>
+            ${sub?.draft_saved_at ? `<span>• <strong>Last Saved:</strong> ${this.escapeHtml(this.formatShortDateTime(sub.draft_saved_at))}</span>` : ''}
+            ${sub?.submitted_at ? `<span>• <strong>Submitted:</strong> ${this.escapeHtml(this.formatShortDateTime(sub.submitted_at))}${sub?.submitted_by_name ? ` by ${this.escapeHtml(sub.submitted_by_name)}` : ''}</span>` : ''}
+            ${sub?.archived_at ? `<span>• <strong>Archived:</strong> ${this.escapeHtml(this.formatShortDateTime(sub.archived_at))}</span>` : ''}
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">
+            <span style="padding:4px 10px;border-radius:999px;background:rgba(148,163,184,0.16);color:#f8fafc;font-weight:700;">Reported: ${c.totalReported || 0}</span>
+            <span style="padding:4px 10px;border-radius:999px;background:rgba(16,185,129,0.16);color:#6ee7b7;font-weight:700;">Matched: ${c.matched || 0}</span>
+            <span style="padding:4px 10px;border-radius:999px;background:rgba(234,179,8,0.16);color:#fde047;font-weight:700;">Discrepancies / Needs: ${c.discrepancy || 0}</span>
+            <span style="padding:4px 10px;border-radius:999px;background:rgba(249,115,22,0.16);color:#fdba74;font-weight:700;">Wrong Crew: ${c.wrong_crew || 0}</span>
+            <span style="padding:4px 10px;border-radius:999px;background:rgba(239,68,68,0.16);color:#fca5a5;font-weight:700;">Missing: ${c.missing || 0}</span>
+            <span style="padding:4px 10px;border-radius:999px;background:rgba(59,130,246,0.16);color:#93c5fd;font-weight:700;">New: ${c.new_item || 0}</span>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            ${report.categorySummary.map((cs) => `
+              <span style="font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(30,41,59,0.9);border:1px solid ${cs.count > 0 ? 'rgba(59,130,246,0.45)' : 'rgba(148,163,184,0.2)'};color:${cs.count > 0 ? '#e2e8f0' : '#64748b'};">
+                ${cs.icon} ${this.escapeHtml(cs.label)}: <strong>${cs.count > 0 ? cs.count : (cs.noneConfirmed ? 'None ✓' : '0')}</strong>
+              </span>
+            `).join('')}
+          </div>
+
+          ${report.auditorNotes ? `<div style="padding:9px 12px;border-radius:8px;background:rgba(30,41,59,0.75);border:1px solid var(--border-color);font-size:12px;color:#e2e8f0;"><strong>Auditor Notes:</strong> ${this.escapeHtml(report.auditorNotes)}</div>` : ''}
+
+          ${report.actions.length > 0 ? `
+            <div>
+              <div style="font-size:11px;font-weight:700;color:#93c5fd;margin-bottom:4px;">ACTIONS APPLIED (${report.actions.length})</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${report.actions.map((a) => `<span style="font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(16,185,129,0.14);color:#6ee7b7;">✓ ${this.escapeHtml(a.key.split(':')[0])}: ${this.escapeHtml(a.label)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <div style="border:1px solid var(--border-color);border-radius:8px;overflow:hidden;background:rgba(15,23,42,0.6);">
+            <table style="width:100%;border-collapse:collapse;font-size:12px;">
+              <thead>
+                <tr style="background:rgba(30,41,59,0.95);color:#94a3b8;text-align:left;">
+                  <th style="padding:8px 10px;">Status</th>
+                  <th style="padding:8px 10px;">Category</th>
+                  <th style="padding:8px 10px;">Item / Unit #</th>
+                  <th style="padding:8px 10px;">Details &amp; Reported Specs</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${report.items.length === 0 ? `
+                  <tr><td colspan="4" style="padding:16px;text-align:center;color:#94a3b8;">No items have been entered in this audit yet.</td></tr>
+                ` : report.items.map((it) => {
+                  const bm = bucketLabelMap[it.bucket] || { label: it.bucket, color: '#cbd5e1', bg: 'rgba(148,163,184,0.12)' };
+                  const isHighlighted = (normUnit && this.normVehicleId(it.itemNum) === normUnit) &&
+                    (!normEqType || String(it.catLabel || '').toLowerCase().includes(normEqType.split(' ')[0]));
+                  return `
+                    <tr style="border-bottom:1px solid rgba(148,163,184,0.1);${isHighlighted ? 'background:rgba(245,158,11,0.18);' : ''}">
+                      <td style="padding:7px 10px;white-space:nowrap;">
+                        <span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:${bm.bg};color:${bm.color};">${this.escapeHtml(bm.label)}</span>
+                      </td>
+                      <td style="padding:7px 10px;white-space:nowrap;color:#e2e8f0;">${it.catIcon || ''} ${this.escapeHtml(it.catLabel || it.catKey)}</td>
+                      <td style="padding:7px 10px;font-weight:800;color:#ffffff;white-space:nowrap;">${isHighlighted ? '👉 ' : ''}${this.escapeHtml(it.itemNum)}</td>
+                      <td style="padding:7px 10px;color:#cbd5e1;line-height:1.35;">${this.escapeHtml(this.formatAuditItemDetails(it))}</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="padding:12px 18px;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:rgba(15,23,42,0.95);flex-shrink:0;">
+          <button type="button" class="btn btn-secondary" style="font-size:12px;" onclick="window.equipmentAuditsEngine.navigateToAuditInTab('${escReqId}')">
+            📋 Open in Equipment Audits
+          </button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-primary" style="font-size:12px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border:none;font-weight:700;" onclick="window.equipmentAuditsEngine.printAuditReport('${escReqId}')">
+              🖨️ Print / Save PDF
+            </button>
+            <button type="button" class="btn btn-secondary" style="font-size:12px;" onclick="document.getElementById('eq-audit-report-viewer-modal')?.remove()">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.remove();
+    });
+    document.body.appendChild(modal);
+  }
+
+  navigateToAuditInTab(requestId) {
+    document.getElementById('eq-audit-report-viewer-modal')?.remove();
+    document.getElementById('frc-records-modal')?.remove();
     const req = this.requests.find((r) => r.id === requestId);
-    const sub = this.submissionsByReqId.get(requestId);
-    if (!req || !sub) return;
-    const snap = sub.reconciliation_summary || {};
-    const c = snap.counts || {};
-    const items = Array.isArray(snap.items) ? snap.items : [];
-    const win = window.open('', '_blank', 'width=900,height=700');
+    document.getElementById('nav-equipment-audits')?.click();
+    setTimeout(() => {
+      if (req && req.status === 'archived') {
+        this.activeTab = 'archive';
+        this.archiveViewingId = requestId;
+        this.render();
+      } else if (requestId) {
+        this.openReview(requestId);
+      }
+    }, 60);
+  }
+
+  printAuditReport(requestId) {
+    const req = this.requests.find((r) => r.id === requestId);
+    if (!req) return;
+    const sub = this.submissionsByReqId.get(requestId) || null;
+    const report = this.buildAuditReportData(req, sub);
+    const c = report.counts || {};
+    const win = window.open('', '_blank', 'width=940,height=740');
     if (!win) return;
+
+    const bucketText = {
+      matched: 'Matched',
+      discrepancy: 'Update / Need',
+      wrong_crew: 'Wrong Crew',
+      missing: 'Missing',
+      new_item: 'New Item'
+    };
+
     win.document.write(`
-      <!DOCTYPE html><html><head><title>Equipment Audit — ${this.escapeHtml(req.foreman_name)}</title>
-      <style>body{font-family:Arial,sans-serif;padding:24px;color:#111;} h1{font-size:20px;margin:0 0 6px;} table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px;} th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;} th{background:#f1f5f9;}</style></head><body>
-      <h1>Crew Equipment Inventory Audit Report</h1>
-      <div><strong>Foreman:</strong> ${this.escapeHtml(req.foreman_name)} | <strong>Job #:</strong> ${this.escapeHtml(req.job_number)} | <strong>Location:</strong> ${this.escapeHtml(req.location)}</div>
-      <div><strong>Campaign:</strong> ${this.escapeHtml(req.campaign_name)} | <strong>Submitted:</strong> ${this.formatShortDateTime(sub.submitted_at)} | <strong>Archived:</strong> ${this.formatShortDateTime(sub.archived_at)}</div>
-      <div style="margin-top:8px;"><strong>Summary:</strong> ${c.totalReported || 0} Reported • ${c.matched || 0} Matched • ${c.discrepancy || 0} Discrepancies • ${c.wrong_crew || 0} Wrong Crew • ${c.missing || 0} Missing • ${c.new_item || 0} New</div>
-      ${sub.auditor_notes ? `<p><strong>Auditor Notes:</strong> ${this.escapeHtml(sub.auditor_notes)}</p>` : ''}
-      <table><thead><tr><th>Bucket</th><th>Category</th><th>Item #</th><th>Details</th></tr></thead><tbody>
-        ${items.map((it) => `<tr><td>${this.escapeHtml(it.bucket)}</td><td>${this.escapeHtml(it.catLabel)}</td><td>${this.escapeHtml(it.itemNum)}</td><td>${it.diffs && it.diffs.length ? this.escapeHtml(it.diffs.map((d) => `${d.label}: ${d.appValue} -> ${d.reportedValue}`).join('; ')) : this.escapeHtml(it.reported?.employeeName || it.appAssignedTo || '')}</td></tr>`).join('')}
+      <!DOCTYPE html><html><head><title>Equipment Audit — ${this.escapeHtml(req.foreman_name)} (${this.escapeHtml(req.job_number || '')})</title>
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; padding: 24px; color: #0f172a; line-height: 1.4; }
+        .hdr { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        .meta { font-size: 12.5px; color: #334155; }
+        .status-pill { font-size: 11px; font-weight: 800; padding: 4px 10px; border-radius: 999px; border: 1px solid #cbd5e1; white-space: nowrap; }
+        .draft-banner { background: #fffbeb; border: 1.5px solid #f59e0b; color: #92400e; padding: 8px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 700; margin-bottom: 12px; }
+        .summary-bar { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12.5px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+        .cat-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+        .cat-chip { font-size: 11px; padding: 2px 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11.5px; }
+        th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+        th { background: #f1f5f9; font-weight: 700; }
+        @media print { body { padding: 0; } }
+      </style></head><body>
+      <div class="hdr">
+        <div>
+          <h1>Crew Equipment Inventory Audit Report</h1>
+          <div class="meta"><strong>Foreman:</strong> ${this.escapeHtml(req.foreman_name)} &nbsp;|&nbsp; <strong>Job #:</strong> ${this.escapeHtml(req.job_number || 'N/A')} &nbsp;|&nbsp; <strong>Location:</strong> ${this.escapeHtml(req.location || '—')}</div>
+          <div class="meta"><strong>Campaign:</strong> ${this.escapeHtml(req.campaign_name || 'Crew Equipment Audit')} &nbsp;|&nbsp; ${sub?.submitted_at ? `<strong>Submitted:</strong> ${this.escapeHtml(this.formatShortDateTime(sub.submitted_at))}` : `<strong>Last Saved:</strong> ${this.escapeHtml(this.formatShortDateTime(sub?.draft_saved_at || req.sent_at || req.created_at) || '—')}`}${sub?.archived_at ? ` &nbsp;|&nbsp; <strong>Archived:</strong> ${this.escapeHtml(this.formatShortDateTime(sub.archived_at))}` : ''}</div>
+        </div>
+        <span class="status-pill">${this.escapeHtml(report.statusLabel)}</span>
+      </div>
+      ${report.isDraft ? `<div class="draft-banner">DRAFT — IN PROGRESS: Crew has not submitted final audit yet. Snapshot printed ${this.escapeHtml(this.formatShortDateTime(new Date().toISOString()))}.</div>` : ''}
+      <div class="summary-bar">
+        <span><strong>Reported:</strong> ${c.totalReported || 0}</span>
+        <span><strong>Matched:</strong> ${c.matched || 0}</span>
+        <span><strong>Discrepancies / Needs:</strong> ${c.discrepancy || 0}</span>
+        <span><strong>Wrong Crew:</strong> ${c.wrong_crew || 0}</span>
+        <span><strong>Missing:</strong> ${c.missing || 0}</span>
+        <span><strong>New:</strong> ${c.new_item || 0}</span>
+      </div>
+      <div class="cat-bar">
+        ${report.categorySummary.map((cs) => `<span class="cat-chip">${this.escapeHtml(cs.label)}: <strong>${cs.count > 0 ? cs.count : (cs.noneConfirmed ? 'None ✓' : '0')}</strong></span>`).join('')}
+      </div>
+      ${report.auditorNotes ? `<p style="font-size:12.5px;"><strong>Auditor Notes:</strong> ${this.escapeHtml(report.auditorNotes)}</p>` : ''}
+      ${report.actions.length > 0 ? `<p style="font-size:12px;"><strong>Actions Applied (${report.actions.length}):</strong> ${report.actions.map((a) => `${this.escapeHtml(a.key.split(':')[0])}: ${this.escapeHtml(a.label)}`).join(' | ')}</p>` : ''}
+      <table><thead><tr><th>Status</th><th>Category</th><th>Item / Unit #</th><th>Details &amp; Reported Specs</th></tr></thead><tbody>
+        ${report.items.length === 0
+          ? `<tr><td colspan="4" style="text-align:center;color:#64748b;">No items logged yet.</td></tr>`
+          : report.items.map((it) => `<tr><td><strong>${this.escapeHtml(bucketText[it.bucket] || it.bucket)}</strong></td><td>${this.escapeHtml(it.catLabel || it.catKey)}</td><td><strong>${this.escapeHtml(it.itemNum)}</strong></td><td>${this.escapeHtml(this.formatAuditItemDetails(it))}</td></tr>`).join('')}
       </tbody></table>
       <script>window.print();</script></body></html>
     `);
     win.document.close();
+  }
+
+  printArchivedAudit(requestId) {
+    this.printAuditReport(requestId);
   }
 
   // ---------------------------------------------------------------------------

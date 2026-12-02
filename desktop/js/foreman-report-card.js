@@ -46,6 +46,7 @@ class ForemanReportCardEngine {
     this._lastBookForeman = '';
     this._lastBookPrintScope = 'foreman';
     this._autoSwitchedPrintScope = false;
+    this._eqAuditsLoadTriggered = false;
 
     if (typeof window !== 'undefined') {
       window.foremanReportCardEngine = this;
@@ -1765,6 +1766,53 @@ class ForemanReportCardEngine {
       }
     });
 
+    // 6d. Index Crew Equipment Audits (Drafts, Submitted, Archived) in Period
+    // Informational/documentation highlight only — does NOT affect the foreman's compliance grade.
+    const eqAuditsByJob = new Map();     // baseJob -> Array
+    const eqAuditsByForeman = new Map(); // canonicalForeman -> Array
+    let rawEqAudits = [];
+    if (typeof window !== 'undefined' && window.equipmentAuditsEngine && typeof window.equipmentAuditsEngine.getAuditsSummaryForReportCards === 'function') {
+      try { rawEqAudits = window.equipmentAuditsEngine.getAuditsSummaryForReportCards() || []; } catch (e) { rawEqAudits = []; }
+    }
+
+    rawEqAudits.forEach(ea => {
+      const dt = ea.date instanceof Date ? ea.date : this.parseDate(ea.dateIso || ea.dateStr);
+      if (!dt || dt < period.start || dt > period.end) return;
+      const baseJob = this.getBaseJobNumber(ea.baseJobNumber || ea.jobNumber || '');
+      const jt = baseJob ? (jtByBaseJob.get(baseJob) || findFySuccessor(baseJob)) : null;
+      const listedForeman = this.resolveCanonicalName(ea.foremanName || '', aliasMap);
+      const jobForeman = baseJob ? resolveJobForemanOnDate(baseJob, dt) : '';
+      const foreman = listedForeman || jobForeman;
+
+      const item = {
+        id: String(ea.id || '').trim(),
+        date: dt,
+        dateStr: ea.dateStr || this.formatDateUs(dt),
+        jobNumber: baseJob,
+        jobName: jt ? jt.jobName : '',
+        location: String(ea.location || (jt ? jt.location : '') || '').trim(),
+        foreman,
+        campaignName: String(ea.campaignName || 'Crew Equipment Audit').trim(),
+        status: ea.status || 'draft', // 'archived' | 'submitted' | 'draft'
+        isArchived: Boolean(ea.isArchived),
+        isSubmitted: Boolean(ea.isSubmitted),
+        isDraft: Boolean(ea.isDraft),
+        itemCount: Number(ea.itemCount || 0),
+        counts: ea.counts || null,
+        submittedBy: String(ea.submittedBy || foreman || '').trim(),
+        auditorNotes: String(ea.auditorNotes || '').trim()
+      };
+
+      if (baseJob) {
+        if (!eqAuditsByJob.has(baseJob)) eqAuditsByJob.set(baseJob, []);
+        eqAuditsByJob.get(baseJob).push(item);
+      }
+      if (foreman) {
+        if (!eqAuditsByForeman.has(foreman)) eqAuditsByForeman.set(foreman, []);
+        eqAuditsByForeman.get(foreman).push(item);
+      }
+    });
+
     // -----------------------------------------------------------------------
     // 7. Assemble Per-Foreman, Per-Job Report Cards inside Selected Period
     // -----------------------------------------------------------------------
@@ -2405,6 +2453,9 @@ class ForemanReportCardEngine {
 
         jobAudits.sort((a, b) => b.date.getTime() - a.date.getTime());
         jobIncidents.sort((a, b) => b.date.getTime() - a.date.getTime());
+        const jobEqAudits = (eqAuditsByJob.get(acc.jobNumber) || [])
+          .filter(a => !a.foreman || a.foreman === foremanName)
+          .sort((a, b) => b.date.getTime() - a.date.getTime());
 
         const jobGrade = this.computeForemanGrade({
           ytdJha: jha,
@@ -2424,6 +2475,7 @@ class ForemanReportCardEngine {
           monthly,
           siteAudits: jobAudits,
           siteAuditCorrections: jobAudits.filter(a => a.hasCorrections).length,
+          equipmentAudits: jobEqAudits,
           incidents: jobIncidents,
           jhaFailures: jobJhaFailures,
           jhaFailByWeekStr,
@@ -2460,6 +2512,9 @@ class ForemanReportCardEngine {
         monthlyOnTime: 0, monthlyLate: 0, monthlyMissing: 0, monthlyPending: 0, monthlyExempt: 0,
         siteAuditsCount: 0,
         siteAuditCorrectionsCount: 0,
+        equipmentAuditsCount: 0,
+        equipmentAuditsCompletedCount: 0,
+        equipmentAuditsDraftCount: 0,
         incidentsCount: 0,
         jhaFailsCount: 0
       };
@@ -2503,6 +2558,22 @@ class ForemanReportCardEngine {
       (auditsByForeman.get(foremanName) || []).forEach(addAudit);
       totals.siteAuditsCount = foremanAudits.length;
       totals.siteAuditCorrectionsCount = foremanAudits.filter(a => a.hasCorrections).length;
+
+      const seenEqAuditIds = new Set();
+      const foremanEqAudits = [];
+      const addEqAudit = (ea) => {
+        const k = ea.id || `${ea.dateStr}|${ea.jobNumber}|${ea.campaignName}`;
+        if (!seenEqAuditIds.has(k)) {
+          seenEqAuditIds.add(k);
+          foremanEqAudits.push(ea);
+        }
+      };
+      jobs.forEach(j => (j.equipmentAudits || []).forEach(addEqAudit));
+      (eqAuditsByForeman.get(foremanName) || []).forEach(addEqAudit);
+      foremanEqAudits.sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+      totals.equipmentAuditsCount = foremanEqAudits.length;
+      totals.equipmentAuditsCompletedCount = foremanEqAudits.filter(a => a.isArchived || a.isSubmitted).length;
+      totals.equipmentAuditsDraftCount = foremanEqAudits.filter(a => a.isDraft).length;
 
       const seenIncMap = new Map();
       const addInc = (inc) => {
@@ -2720,6 +2791,7 @@ class ForemanReportCardEngine {
         onHoldJobNumbers,
         jobs,
         siteAudits: foremanAudits,
+        equipmentAudits: foremanEqAudits,
         incidents: foremanIncidents,
         jhaFailures: foremanJhaFailures,
         jhaFailCategories,
@@ -2928,7 +3000,7 @@ class ForemanReportCardEngine {
     let coWkOT = 0, coWkL = 0, coWkM = 0, coWkP = 0;
     let coMoOT = 0, coMoL = 0, coMoM = 0, coMoP = 0, coMoEx = 0;
     let coDaysSum = 0, coDaysForemen = 0;
-    let coJobsSum = 0, coAuditsSum = 0, coIncSum = 0;
+    let coJobsSum = 0, coAuditsSum = 0, coEqAuditsSum = 0, coIncSum = 0;
     let coJhaFailsSum = 0, coJhaEvalWeeksSum = 0;
 
     foremen.forEach(f => {
@@ -2954,6 +3026,7 @@ class ForemanReportCardEngine {
       }
       coJobsSum += f.totals.totalJobs;
       coAuditsSum += f.totals.siteAuditsCount;
+      coEqAuditsSum += (f.totals.equipmentAuditsCount || 0);
       coIncSum += f.totals.incidentsCount;
       coJhaFailsSum += (f.totals.jhaFailsCount || 0);
       coJhaEvalWeeksSum += (f.jhaQuality ? f.jhaQuality.evaluatedWeeks : 0);
@@ -2984,6 +3057,7 @@ class ForemanReportCardEngine {
       avgDaysWorked: coDaysForemen > 0 ? Math.round(coDaysSum / coDaysForemen) : 0,
       avgJobsWorked: foremen.length > 0 ? round1(coJobsSum / fmCount) : 0,
       avgSiteAudits: foremen.length > 0 ? round1(coAuditsSum / fmCount) : 0,
+      avgEquipmentAudits: foremen.length > 0 ? round1(coEqAuditsSum / fmCount) : 0,
       avgIncidents: foremen.length > 0 ? round1(coIncSum / fmCount) : 0,
       totalJhaFails: coJhaFailsSum,
       avgJhaFails: foremen.length > 0 ? round1(coJhaFailsSum / jhaFailDenom) : 0,
@@ -3411,6 +3485,7 @@ class ForemanReportCardEngine {
               const smsTitle = sentRec && sentRec.smsDate ? `SMS full report card PDF link (last sent ${sentRec.smsDate})` : `SMS all pages (PDF link) to ${fm.name}`;
               const emailTitle = sentRec && sentRec.emailDate ? `Email full report card PDF (last sent ${sentRec.emailDate})` : `Email all pages (PDF attachment) to ${fm.name}`;
               return `
+                ${(t.equipmentAuditsCount || 0) > 0 ? `<button type="button" class="btn btn-secondary" style="padding:2px 7px;font-size:10.5px;font-weight:700;border-color:rgba(167,139,250,0.45);color:#c4b5fd;background:rgba(109,40,217,0.18);" onclick="window.foremanReportCardEngine.openRecordsModal('equipment_audits', '${this.escapeJs(fm.name)}')" title="View ${t.equipmentAuditsCount} Equipment Audit${t.equipmentAuditsCount === 1 ? '' : 's'} / PDF for ${this.escapeHtml(fm.name)}">🧰 ${t.equipmentAuditsCount}</button>` : ''}
                 <button type="button" class="btn btn-secondary" style="padding:2px 7px;font-size:10.5px;font-weight:700;border-color:${sentRec && sentRec.smsDate ? 'rgba(52,211,153,0.45)' : 'rgba(56,189,248,0.4)'};color:${sentRec && sentRec.smsDate ? '#6ee7b7' : '#7dd3fc'};background:rgba(15,23,42,0.55);" onclick="window.foremanReportCardEngine.openSmsReportModal('${this.escapeJs(fm.name)}')" title="${this.escapeHtml(smsTitle)}">💬${sentRec && sentRec.smsDate ? ` ${this.escapeHtml(sentRec.smsDate)}` : ''}</button>
                 <button type="button" class="btn btn-secondary" style="padding:2px 7px;font-size:10.5px;font-weight:700;border-color:${sentRec && sentRec.emailDate ? 'rgba(52,211,153,0.45)' : 'rgba(129,140,248,0.45)'};color:${sentRec && sentRec.emailDate ? '#6ee7b7' : '#c7d2fe'};background:rgba(15,23,42,0.55);" onclick="window.foremanReportCardEngine.openEmailReportModal('${this.escapeJs(fm.name)}')" title="${this.escapeHtml(emailTitle)}">📧${sentRec && sentRec.emailDate ? ` ${this.escapeHtml(sentRec.emailDate)}` : ''}</button>
               `;
@@ -3495,6 +3570,22 @@ class ForemanReportCardEngine {
     if (typeof document === 'undefined') return;
     const container = document.getElementById('tailgate-workspace-content');
     if (!container) return;
+
+    // Silently hydrate Equipment Audits from Supabase once if the user opened Report Cards before visiting Equipment Audits
+    if (!this._eqAuditsLoadTriggered && typeof window !== 'undefined' && window.equipmentAuditsEngine && typeof window.equipmentAuditsEngine.ensureDataLoaded === 'function') {
+      const hasAuditsLoaded = Array.isArray(window.equipmentAuditsEngine.requests) && window.equipmentAuditsEngine.requests.length > 0;
+      if (!hasAuditsLoaded) {
+        this._eqAuditsLoadTriggered = true;
+        window.equipmentAuditsEngine.ensureDataLoaded().then((ok) => {
+          if (ok && Array.isArray(window.equipmentAuditsEngine.requests) && window.equipmentAuditsEngine.requests.length > 0) {
+            this.cachedModel = null;
+            if (this.isWorkspaceVisible()) {
+              this.renderWorkspace({ preservePage: true });
+            }
+          }
+        }).catch(() => {});
+      }
+    }
 
     const model = opts.reuseCache && this.cachedModel ? this.cachedModel : this.buildDataModel();
     this.periodMode = model.period.mode;
@@ -4500,7 +4591,7 @@ class ForemanReportCardEngine {
       </div>
 
       <!-- YTD KPI Summary Strip -->
-      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:9px;margin-bottom:16px;">
+      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-bottom:16px;">
         ${(() => {
           const isWeeklyOnlyCover = t.daysWorked === 0 && foreman.ytdWeekly.expected > 0;
           const allRolesDays = t.totalDaysAllRoles || 0;
@@ -4514,49 +4605,71 @@ class ForemanReportCardEngine {
             ? `${foreman.ytdWeekly.expected} active weekly-only reporting weeks in ${period.shortLabel}`
             : `${t.daysWorked} scheduled workday${t.daysWorked === 1 ? '' : 's'} as Foreman${hasMultiJobOverlap ? ` (${t.foremanUniqueDays || allRolesDays} unique calendar days across overlapping jobs)` : ''}${allRolesDays > 0 ? ` · ${allRolesDays} total scheduled workdays across all roles in ${period.shortLabel}` : ''}`;
           return `
-            <div style="border:1.5px solid #cbd5e1;border-radius:6px;padding:10px 10px;background:#ffffff;text-align:center;" title="${this.escapeHtml(tileTooltip)}">
-              <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;">${isWeeklyOnlyCover ? 'Weeks Tracked' : 'Days as Foreman'}</div>
-              <div style="font-size:21px;font-weight:900;color:#0f172a;margin:2px 0;">${isWeeklyOnlyCover ? foreman.ytdWeekly.expected : t.daysWorked}</div>
-              <div style="font-size:9.5px;color:#475569;font-weight:700;">${this.escapeHtml(subLabel)}</div>
-              ${coAvg && coAvg.avgDaysWorked > 0 && !isWeeklyOnlyCover ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgDaysWorked}d</div>` : ''}
+            <div style="border:1.5px solid #cbd5e1;border-radius:6px;padding:9px 7px;background:#ffffff;text-align:center;" title="${this.escapeHtml(tileTooltip)}">
+              <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;">${isWeeklyOnlyCover ? 'Weeks Tracked' : 'Days as Foreman'}</div>
+              <div style="font-size:20px;font-weight:900;color:#0f172a;margin:2px 0;">${isWeeklyOnlyCover ? foreman.ytdWeekly.expected : t.daysWorked}</div>
+              <div style="font-size:9px;color:#475569;font-weight:700;">${this.escapeHtml(subLabel)}</div>
+              ${coAvg && coAvg.avgDaysWorked > 0 && !isWeeklyOnlyCover ? `<div style="font-size:8.5px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgDaysWorked}d</div>` : ''}
             </div>
           `;
         })()}
-        <div style="border:1.5px solid #cbd5e1;border-radius:6px;padding:10px 10px;background:#ffffff;text-align:center;">
-          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;">Jobs Worked</div>
-          <div style="font-size:21px;font-weight:900;color:#1d4ed8;margin:2px 0;">${t.totalJobs}</div>
-          <div style="font-size:9.5px;color:#475569;font-weight:600;">${this.escapeHtml(statusMix)}</div>
-          ${coAvg && coAvg.avgJobsWorked > 0 ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgJobsWorked}</div>` : ''}
+        <div style="border:1.5px solid #cbd5e1;border-radius:6px;padding:9px 7px;background:#ffffff;text-align:center;">
+          <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;">Jobs Worked</div>
+          <div style="font-size:20px;font-weight:900;color:#1d4ed8;margin:2px 0;">${t.totalJobs}</div>
+          <div style="font-size:9px;color:#475569;font-weight:600;">${this.escapeHtml(statusMix)}</div>
+          ${coAvg && coAvg.avgJobsWorked > 0 ? `<div style="font-size:8.5px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgJobsWorked}</div>` : ''}
         </div>
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
              ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('jha_failures', '${this.escapeJs(foreman.name)}')" title="Click to view JHA Quality Fails in ${this.escapeHtml(period.shortLabel)}"` : ''}
-             style="border:1.5px solid ${(t.jhaFailsCount || 0) > 0 ? '#fcd34d' : '#cbd5e1'};border-radius:6px;padding:10px 10px;background:${(t.jhaFailsCount || 0) > 0 ? '#fffbeb' : '#ffffff'};text-align:center;">
-          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;">JHA Quality Fails</div>
-          <div style="font-size:21px;font-weight:900;color:${(t.jhaFailsCount || 0) > 0 ? '#b45309' : '#15803d'};margin:2px 0;">${t.jhaFailsCount || 0}</div>
-          <div style="font-size:9.5px;color:${(t.jhaFailsCount || 0) > 0 ? '#b45309' : '#15803d'};font-weight:700;">
+             style="border:1.5px solid ${(t.jhaFailsCount || 0) > 0 ? '#fcd34d' : '#cbd5e1'};border-radius:6px;padding:9px 7px;background:${(t.jhaFailsCount || 0) > 0 ? '#fffbeb' : '#ffffff'};text-align:center;">
+          <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;">JHA Quality Fails</div>
+          <div style="font-size:20px;font-weight:900;color:${(t.jhaFailsCount || 0) > 0 ? '#b45309' : '#15803d'};margin:2px 0;">${t.jhaFailsCount || 0}</div>
+          <div style="font-size:9px;color:${(t.jhaFailsCount || 0) > 0 ? '#b45309' : '#15803d'};font-weight:700;">
             ${(t.jhaFailsCount || 0) === 0 ? (foreman.jhaQuality && foreman.jhaQuality.evaluatedWeeks > 0 ? '100% clean ✓' : 'None logged') : `${foreman.jhaQuality && foreman.jhaQuality.passRatePct !== null ? `${foreman.jhaQuality.passRatePct}% clean` : 'JHA Quality'}`}${!isPrint && (t.jhaFailsCount || 0) > 0 ? ' · <span style="color:#b45309;text-decoration:underline;">View →</span>' : ''}
           </div>
-          ${coAvg && coAvg.jhaQualityPassPct !== null ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Avg: ${coAvg.avgJhaFails} (${coAvg.jhaQualityPassPct}%)</div>` : ''}
+          ${coAvg && coAvg.jhaQualityPassPct !== null ? `<div style="font-size:8.5px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Avg: ${coAvg.avgJhaFails} (${coAvg.jhaQualityPassPct}%)</div>` : ''}
         </div>
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
              ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('audits', '${this.escapeJs(foreman.name)}')" title="Click to view site audits logged in ${this.escapeHtml(period.shortLabel)}"` : ''}
-             style="border:1.5px solid #cbd5e1;border-radius:6px;padding:10px 10px;background:#ffffff;text-align:center;">
-          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;">Site Audits</div>
-          <div style="font-size:21px;font-weight:900;color:#0369a1;margin:2px 0;">${t.siteAuditsCount}</div>
-          <div style="font-size:9.5px;color:${t.siteAuditCorrectionsCount > 0 ? '#b45309' : '#15803d'};font-weight:700;">
+             style="border:1.5px solid #cbd5e1;border-radius:6px;padding:9px 7px;background:#ffffff;text-align:center;">
+          <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;">Site Audits</div>
+          <div style="font-size:20px;font-weight:900;color:#0369a1;margin:2px 0;">${t.siteAuditsCount}</div>
+          <div style="font-size:9px;color:${t.siteAuditCorrectionsCount > 0 ? '#b45309' : '#15803d'};font-weight:700;">
             ${t.siteAuditsCount === 0 ? 'None logged' : (t.siteAuditCorrectionsCount > 0 ? `${t.siteAuditCorrectionsCount} w/ corr.` : 'All clean ✓')}${!isPrint && t.siteAuditsCount > 0 ? ' · <span style="color:#2563eb;text-decoration:underline;">View →</span>' : ''}
           </div>
-          ${coAvg ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgSiteAudits}</div>` : ''}
+          ${coAvg ? `<div style="font-size:8.5px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgSiteAudits}</div>` : ''}
         </div>
+        ${(() => {
+          const eqCount = t.equipmentAuditsCount || 0;
+          const eqComp = t.equipmentAuditsCompletedCount || 0;
+          const eqDraft = t.equipmentAuditsDraftCount || 0;
+          const eqSub = eqCount === 0
+            ? 'None logged'
+            : (eqComp > 0 && eqDraft > 0
+                ? `${eqComp} done · ${eqDraft} draft`
+                : (eqComp > 0 ? `${eqComp} completed ✓` : `${eqDraft} draft`));
+          return `
+            <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
+                 ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('equipment_audits', '${this.escapeJs(foreman.name)}')" title="Click to view crew Equipment Audits &amp; PDFs in ${this.escapeHtml(period.shortLabel)} (informational — does not impact grade)"` : ''}
+                 style="border:1.5px solid ${eqCount > 0 ? '#c4b5fd' : '#cbd5e1'};border-radius:6px;padding:9px 7px;background:${eqCount > 0 ? '#faf5ff' : '#ffffff'};text-align:center;">
+              <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;">Equipment Audits</div>
+              <div style="font-size:20px;font-weight:900;color:${eqCount > 0 ? '#6d28d9' : '#64748b'};margin:2px 0;">${eqCount}</div>
+              <div style="font-size:9px;color:${eqDraft > 0 && eqComp === 0 ? '#b45309' : (eqCount > 0 ? '#6d28d9' : '#64748b')};font-weight:700;">
+                ${this.escapeHtml(eqSub)}${!isPrint && eqCount > 0 ? ' · <span style="color:#6d28d9;text-decoration:underline;">PDF →</span>' : ''}
+              </div>
+              ${coAvg && coAvg.avgEquipmentAudits > 0 ? `<div style="font-size:8.5px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgEquipmentAudits}</div>` : ''}
+            </div>
+          `;
+        })()}
         <div class="${!isPrint ? 'frc-paper-clickable-kpi is-incident' : ''}"
              ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('incidents', '${this.escapeJs(foreman.name)}')" title="Click to view incident reports logged in ${this.escapeHtml(period.shortLabel)}"` : ''}
-             style="border:1.5px solid ${t.incidentsCount > 0 ? '#fca5a5' : '#cbd5e1'};border-radius:6px;padding:10px 10px;background:${t.incidentsCount > 0 ? '#fff5f5' : '#ffffff'};text-align:center;">
-          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;">Incident Reports</div>
-          <div style="font-size:21px;font-weight:900;color:${t.incidentsCount > 0 ? '#b91c1c' : '#15803d'};margin:2px 0;">${t.incidentsCount}</div>
-          <div style="font-size:9.5px;color:${t.incidentsCount > 0 ? '#b91c1c' : '#15803d'};font-weight:700;">
+             style="border:1.5px solid ${t.incidentsCount > 0 ? '#fca5a5' : '#cbd5e1'};border-radius:6px;padding:9px 7px;background:${t.incidentsCount > 0 ? '#fff5f5' : '#ffffff'};text-align:center;">
+          <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;">Incident Reports</div>
+          <div style="font-size:20px;font-weight:900;color:${t.incidentsCount > 0 ? '#b91c1c' : '#15803d'};margin:2px 0;">${t.incidentsCount}</div>
+          <div style="font-size:9px;color:${t.incidentsCount > 0 ? '#b91c1c' : '#15803d'};font-weight:700;">
             ${t.incidentsCount === 0 ? 'Clean record ✓' : `In ${this.escapeHtml(period.shortLabel)}`}${!isPrint && t.incidentsCount > 0 ? ' · <span style="color:#b91c1c;text-decoration:underline;">View →</span>' : ''}
           </div>
-          ${coAvg ? `<div style="font-size:9px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgIncidents}</div>` : ''}
+          ${coAvg ? `<div style="font-size:8.5px;color:#0369a1;font-weight:700;margin-top:3px;">◆ Co. avg: ${coAvg.avgIncidents}</div>` : ''}
         </div>
       </div>
 
@@ -4694,6 +4807,7 @@ class ForemanReportCardEngine {
                   </td>
                   <td style="border:1px solid #cbd5e1;padding:6px 6px;text-align:center;font-size:10.5px;font-weight:700;white-space:nowrap;">
                     <span ${!isPrint && j.siteAudits.length > 0 ? `onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('audits', '${this.escapeJs(foreman.name)}', '${this.escapeJs(j.jobNumber)}')" style="color:#0369a1;cursor:pointer;text-decoration:underline dotted;" title="Click to view ${j.siteAudits.length} site audit(s) on ${this.escapeHtml(j.jobNumber)}"` : `title="Site Audits" style="color:#0369a1;"`}>📋 ${j.siteAudits.length}</span>
+                    ${(j.equipmentAudits || []).length > 0 ? `&nbsp;/&nbsp;<span ${!isPrint ? `onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('equipment_audits', '${this.escapeJs(foreman.name)}', '${this.escapeJs(j.jobNumber)}')" style="color:#6d28d9;cursor:pointer;text-decoration:underline dotted;" title="Click to view ${j.equipmentAudits.length} Equipment Audit(s) / PDF on ${this.escapeHtml(j.jobNumber)}"` : `title="Equipment Audits" style="color:#6d28d9;"`}>🧰 ${j.equipmentAudits.length}</span>` : ''}
                     &nbsp;/&nbsp;
                     <span ${!isPrint && j.incidents.length > 0 ? `onclick="event.stopPropagation(); window.foremanReportCardEngine.openRecordsModal('incidents', '${this.escapeJs(foreman.name)}', '${this.escapeJs(j.jobNumber)}')" style="color:#b91c1c;cursor:pointer;text-decoration:underline dotted;" title="Click to view ${j.incidents.length} incident report(s) on ${this.escapeHtml(j.jobNumber)}"` : `title="Incident Reports" style="color:${j.incidents.length > 0 ? '#b91c1c' : '#64748b'};"`}>⚠️ ${j.incidents.length}</span>
                     &nbsp;/&nbsp;
@@ -5124,8 +5238,8 @@ class ForemanReportCardEngine {
         ${this.renderMetricCardHtml('Monthly Inspection', 'month', 'months', job.monthly, '≥4 consec. wks · Due by 7th of next mo', coAvg ? coAvg.monthly : null)}
       </div>
 
-      <!-- Job Site Audits, Incident Reports & JHA Quality Fails Strip -->
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;">
+      <!-- Job Site Audits, Equipment Audits, Incident Reports & JHA Quality Fails Strip -->
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:14px;">
         <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
              ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('audits', '${this.escapeJs(foreman.name)}', '${this.escapeJs(job.jobNumber)}')" title="Click to view site audits for Job ${this.escapeHtml(job.jobNumber)}"` : ''}
              style="border:1px solid #cbd5e1;border-radius:5px;padding:8px 11px;background:#f8fafc;">
@@ -5144,6 +5258,34 @@ class ForemanReportCardEngine {
                 </div>
               `).join('')}
               ${job.siteAudits.length > 4 ? `<div style="font-size:9.5px;color:#64748b;">+ ${job.siteAudits.length - 4} more</div>` : ''}
+            </div>
+          `}
+        </div>
+
+        <div class="${!isPrint ? 'frc-paper-clickable-kpi' : ''}"
+             ${!isPrint ? `onclick="window.foremanReportCardEngine.openRecordsModal('equipment_audits', '${this.escapeJs(foreman.name)}', '${this.escapeJs(job.jobNumber)}')" title="Click to view Equipment Audits &amp; PDFs for Job ${this.escapeHtml(job.jobNumber)}"` : ''}
+             style="border:1px solid ${(job.equipmentAudits || []).length > 0 ? '#c4b5fd' : '#cbd5e1'};border-radius:5px;padding:8px 11px;background:${(job.equipmentAudits || []).length > 0 ? '#faf5ff' : '#f8fafc'};">
+          <div style="font-size:10.5px;font-weight:800;color:#6d28d9;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;">
+            <span>🧰 Equipment Audits (${this.escapeHtml(period.shortLabel)})</span>
+            <span>${(job.equipmentAudits || []).length}${!isPrint && (job.equipmentAudits || []).length > 0 ? ' · <span style="font-size:9.5px;color:#6d28d9;text-transform:none;text-decoration:underline;">View / PDF →</span>' : ''}</span>
+          </div>
+          ${(job.equipmentAudits || []).length === 0 ? `
+            <div style="font-size:10.5px;color:#64748b;margin-top:4px;">No crew equipment audits logged on this job in ${this.escapeHtml(period.shortLabel)}.</div>
+          ` : `
+            <div style="margin-top:5px;display:flex;flex-direction:column;gap:3px;">
+              ${job.equipmentAudits.slice(0, 4).map(ea => {
+                const stText = ea.isArchived ? 'Archived ✓' : (ea.isSubmitted ? 'Submitted' : 'Draft');
+                const stColor = ea.isArchived ? '#15803d' : (ea.isSubmitted ? '#0369a1' : '#b45309');
+                return `
+                  <div style="font-size:10px;color:#334155;${!isPrint ? 'cursor:pointer;' : ''}"
+                       ${!isPrint ? `onclick="event.stopPropagation(); if(window.equipmentAuditsEngine && typeof window.equipmentAuditsEngine.openAuditReportModal === 'function'){ window.equipmentAuditsEngine.openAuditReportModal({ requestId: '${this.escapeJs(ea.id)}' }); }"` : ''}>
+                    <strong>${this.escapeHtml(ea.dateStr)}</strong> · ${this.escapeHtml(ea.campaignName)} —
+                    <span style="font-weight:700;color:${stColor};">${stText}</span>
+                    <span style="color:#64748b;">(${ea.itemCount} item${ea.itemCount === 1 ? '' : 's'})</span>
+                  </div>
+                `;
+              }).join('')}
+              ${job.equipmentAudits.length > 4 ? `<div style="font-size:9.5px;color:#6d28d9;">+ ${job.equipmentAudits.length - 4} more</div>` : ''}
             </div>
           `}
         </div>
@@ -5270,19 +5412,22 @@ class ForemanReportCardEngine {
   // =========================================================================
 
   buildRecordsModalHtml(recordType, foreman, period, jobNumber = '') {
+    const isEqAudits = recordType === 'equipment_audits';
     const isJhaFails = recordType === 'jha_failures';
-    const isIncidents = !isJhaFails && recordType !== 'audits';
+    const isIncidents = !isEqAudits && !isJhaFails && recordType !== 'audits';
     const targetJob = jobNumber ? foreman.jobs.find(j => j.jobNumber === jobNumber) : null;
-    const records = isJhaFails
-      ? (targetJob ? (targetJob.jhaFailures || []) : (foreman.jhaFailures || []))
-      : (isIncidents
-          ? (targetJob ? targetJob.incidents : (foreman.incidents || []))
-          : (targetJob ? targetJob.siteAudits : (foreman.siteAudits || [])));
+    const records = isEqAudits
+      ? (targetJob ? (targetJob.equipmentAudits || []) : (foreman.equipmentAudits || []))
+      : (isJhaFails
+          ? (targetJob ? (targetJob.jhaFailures || []) : (foreman.jhaFailures || []))
+          : (isIncidents
+              ? (targetJob ? targetJob.incidents : (foreman.incidents || []))
+              : (targetJob ? targetJob.siteAudits : (foreman.siteAudits || []))));
     const foremanJobSet = new Set(foreman.jobs.map(j => j.jobNumber));
 
-    const accentColor = isJhaFails ? '#fbbf24' : (isIncidents ? '#f87171' : '#38bdf8');
-    const titleIcon = isJhaFails ? '🚩' : (isIncidents ? '⚠️' : '📋');
-    const titleNoun = isJhaFails ? 'JHA Quality Fails' : (isIncidents ? 'Incident Reports' : 'Site Audits');
+    const accentColor = isEqAudits ? '#c4b5fd' : (isJhaFails ? '#fbbf24' : (isIncidents ? '#f87171' : '#38bdf8'));
+    const titleIcon = isEqAudits ? '🧰' : (isJhaFails ? '🚩' : (isIncidents ? '⚠️' : '📋'));
+    const titleNoun = isEqAudits ? 'Equipment Audits' : (isJhaFails ? 'JHA Quality Fails' : (isIncidents ? 'Incident Reports' : 'Site Audits'));
     const scopeLabel = targetJob
       ? `Job ${targetJob.jobNumber}${targetJob.jobName ? ` (${targetJob.jobName})` : ''} · ${foreman.name}`
       : `${foreman.name} · All Crew / Attributed ${period.shortLabel}`;
@@ -5290,16 +5435,70 @@ class ForemanReportCardEngine {
     const bodyHtml = records.length === 0
       ? `
         <div style="text-align:center;padding:38px 20px;color:#94a3b8;">
-          <div style="font-size:34px;margin-bottom:8px;">${isJhaFails ? '✅' : (isIncidents ? '✅' : '📋')}</div>
+          <div style="font-size:34px;margin-bottom:8px;">${isEqAudits ? '🧰' : (isJhaFails ? '✅' : (isIncidents ? '✅' : '📋'))}</div>
           <div style="font-size:14px;font-weight:800;color:#e2e8f0;margin-bottom:4px;">
-            ${isJhaFails ? 'Zero JHA Quality Fails Logged' : (isIncidents ? 'Zero Incident Reports Logged' : 'No Site Audits Logged')}
+            ${isEqAudits ? 'No Equipment Audits Logged' : (isJhaFails ? 'Zero JHA Quality Fails Logged' : (isIncidents ? 'Zero Incident Reports Logged' : 'No Site Audits Logged'))}
           </div>
           <div style="font-size:12px;">
-            No ${isJhaFails ? 'JHA Quality Fails' : (isIncidents ? 'incidents' : 'site audits')} were recorded for <strong>${this.escapeHtml(scopeLabel)}</strong> during ${this.escapeHtml(period.displayRangeStr)}.
+            No ${isEqAudits ? 'crew equipment audits' : (isJhaFails ? 'JHA Quality Fails' : (isIncidents ? 'incidents' : 'site audits'))} were recorded for <strong>${this.escapeHtml(scopeLabel)}</strong> during ${this.escapeHtml(period.displayRangeStr)}.
           </div>
         </div>
       `
       : records.map((rec, idx) => {
+          if (isEqAudits) {
+            const stMeta = rec.isArchived
+              ? { label: '🗄️ Archived', color: '#e9d5ff', bg: 'rgba(168,85,247,0.2)', bd: 'rgba(192,132,252,0.5)', borderLeft: '#8b5cf6' }
+              : (rec.isSubmitted
+                  ? { label: '📥 Submitted', color: '#a7f3d0', bg: 'rgba(16,185,129,0.2)', bd: 'rgba(52,211,153,0.45)', borderLeft: '#10b981' }
+                  : { label: '📝 Draft — In Progress', color: '#fde68a', bg: 'rgba(245,158,11,0.2)', bd: 'rgba(251,191,36,0.5)', borderLeft: '#f59e0b' });
+            const c = rec.counts || null;
+            const escAuditId = this.escapeJs(rec.id || '');
+            return `
+              <div style="border:1px solid ${stMeta.bd};border-left:4px solid ${stMeta.borderLeft};border-radius:8px;background:rgba(15,23,42,0.72);padding:13px 15px;display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                    <span style="font-size:12px;font-weight:900;color:#f8fafc;">#${idx + 1} · ${this.escapeHtml(rec.dateStr)}</span>
+                    ${rec.jobNumber ? `<span style="font-family:monospace;font-size:11.5px;font-weight:800;color:#93c5fd;background:rgba(37,99,235,0.2);border:1px solid rgba(96,165,250,0.4);border-radius:4px;padding:1px 6px;">Job ${this.escapeHtml(rec.jobNumber)}${rec.jobName ? ` · ${this.escapeHtml(rec.jobName)}` : ''}</span>` : ''}
+                    <span style="font-size:11px;font-weight:800;color:${stMeta.color};background:${stMeta.bg};border:1px solid ${stMeta.bd};border-radius:12px;padding:1px 8px;">${stMeta.label}</span>
+                  </div>
+                  ${rec.id ? `
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-primary"
+                              style="font-size:11px;font-weight:700;padding:4px 10px;background:linear-gradient(135deg,#7c3aed 0%,#6d28d9 100%);border:none;border-radius:5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"
+                              onclick="if(window.equipmentAuditsEngine && typeof window.equipmentAuditsEngine.openAuditReportModal === 'function'){ window.equipmentAuditsEngine.openAuditReportModal({ requestId: '${escAuditId}' }); }">
+                        <span>📋</span> View Report
+                      </button>
+                      <button type="button" class="btn btn-secondary"
+                              style="font-size:11px;font-weight:700;padding:4px 10px;border-color:rgba(96,165,250,0.45);color:#93c5fd;background:rgba(37,99,235,0.16);border-radius:5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"
+                              onclick="if(window.equipmentAuditsEngine && typeof window.equipmentAuditsEngine.printAuditReport === 'function'){ window.equipmentAuditsEngine.printAuditReport('${escAuditId}'); }">
+                        <span>🖨️</span> Print / PDF
+                      </button>
+                    </div>
+                  ` : ''}
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:10px 16px;font-size:11.5px;color:#cbd5e1;">
+                  <span><strong style="color:#94a3b8;">📋 Campaign:</strong> ${this.escapeHtml(rec.campaignName || 'Crew Equipment Audit')}</span>
+                  ${rec.location ? `<span><strong style="color:#94a3b8;">📍 Location:</strong> ${this.escapeHtml(rec.location)}</span>` : ''}
+                  <span><strong style="color:#94a3b8;">🧰 Items Logged:</strong> ${rec.itemCount}</span>
+                  ${rec.submittedBy ? `<span><strong style="color:#94a3b8;">👷 Submitted By:</strong> ${this.escapeHtml(rec.submittedBy)}</span>` : ''}
+                </div>
+                ${c ? `
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:10.5px;font-weight:700;">
+                    <span style="padding:2px 8px;border-radius:999px;background:rgba(16,185,129,0.14);color:#6ee7b7;">Matched: ${c.matched || 0}</span>
+                    <span style="padding:2px 8px;border-radius:999px;background:rgba(234,179,8,0.14);color:#fde047;">Updates/Needs: ${c.discrepancy || 0}</span>
+                    <span style="padding:2px 8px;border-radius:999px;background:rgba(239,68,68,0.14);color:#fca5a5;">Missing: ${c.missing || 0}</span>
+                    <span style="padding:2px 8px;border-radius:999px;background:rgba(59,130,246,0.14);color:#93c5fd;">New: ${c.new_item || 0}</span>
+                  </div>
+                ` : ''}
+                ${rec.auditorNotes ? `
+                  <div style="font-size:11.5px;line-height:1.45;color:#e2e8f0;background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.18);border-radius:6px;padding:7px 10px;">
+                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#94a3b8;margin-bottom:2px;">Auditor Notes</div>
+                    ${this.escapeHtml(rec.auditorNotes)}
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }
           if (isJhaFails) {
             return `
               <div style="border:1px solid rgba(251,191,36,0.38);border-left:4px solid #f59e0b;border-radius:8px;background:rgba(15,23,42,0.72);padding:13px 15px;display:flex;flex-direction:column;gap:8px;">
@@ -5434,8 +5633,8 @@ class ForemanReportCardEngine {
           `;
         }).join('');
 
-    const navTargetView = isJhaFails ? 'safety-compliance-view' : (isIncidents ? 'incident-reports-view' : 'site-audits-view');
-    const navTargetLabel = isJhaFails ? 'Open Safety Compliance Tab →' : (isIncidents ? 'Open Incident Reports Tab →' : 'Open Site Audits Tab →');
+    const navTargetView = isEqAudits ? 'equipment-audits-view' : (isJhaFails ? 'safety-compliance-view' : (isIncidents ? 'incident-reports-view' : 'site-audits-view'));
+    const navTargetLabel = isEqAudits ? 'Open Equipment Audits Tab →' : (isJhaFails ? 'Open Safety Compliance Tab →' : (isIncidents ? 'Open Incident Reports Tab →' : 'Open Site Audits Tab →'));
 
     return `
       <div style="background:var(--bg-secondary,#1e293b);border:1px solid var(--border-color,#334155);border-radius:10px;width:100%;max-width:780px;max-height:86vh;display:flex;flex-direction:column;color:var(--text-primary,#f8fafc);box-shadow:0 22px 55px rgba(0,0,0,0.65);overflow:hidden;">

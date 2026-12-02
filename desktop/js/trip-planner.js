@@ -1980,51 +1980,78 @@ class TripPlannerApp {
     `;
   }
 
+  isEquipmentAuditNeed(item) {
+    if (!item) return false;
+    const rt = String(item.reportType || '').trim().toLowerCase();
+    if (rt.includes('equipment audit')) return true;
+    const blob = `${item.notes || ''} ${item.desc || ''}`;
+    return /\(\s*equipment\s*audit\s*:/i.test(blob) || String(item.sourceEmailId || '').startsWith('audit:');
+  }
+
+  formatDateKeyToMdy(dateKey) {
+    const m = String(dateKey || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[2]}/${m[3]}/${m[1]}` : '';
+  }
+
   renderEquipmentCardHtml(item, dateKey) {
     const isAed = (item.equipmentType || '').toLowerCase().includes('aed');
     const isFe = (item.equipmentType || '').toLowerCase().includes('extinguisher') || (item.equipmentType || '').toLowerCase().includes('fire');
     const isFa = (item.equipmentType || '').toLowerCase().includes('aid') || (item.equipmentType || '').toLowerCase().includes('eye');
     const icon = isAed ? '⚡' : (isFe ? '🧯' : (isFa ? '🩹' : '🚗'));
     const isDone = !!(item.resolved || item.isResolved || item.completed || item.isCompleted);
+    const isAudit = this.isEquipmentAuditNeed(item);
+    const titleLabel = item.equipmentType === 'AED' && (/needs\s*(?:replacement\s*)?(?:aed\s*)?battery/i.test(item.notes || '') || /needs\s*aed\s*battery/i.test(item.desc || ''))
+      ? 'Needs AED Battery'
+      : (item.equipmentType === 'AED' && (/needs\s*aed\s*pads/i.test(item.notes || '') || (item.desc || '').toLowerCase() === 'needs aed pads')
+        ? 'Needs AED Pads'
+        : this.escapeHtml(item.equipmentType));
+    const safeItemJson = JSON.stringify(item).replace(/"/g, '&quot;');
+    const safeDateKey = this.escapeJs(dateKey || '');
     return `
-      <div class="scheduled-equipment-card ${isDone ? 'completed-equipment-card' : ''}" data-eqkey="${this.escapeHtml(item._eqKey || item.id)}" style="background: var(--bg-primary); border: 1px solid ${isDone ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.35)'}; border-left: 4px solid ${isDone ? '#10b981' : '#f59e0b'}; border-radius: 6px; padding: 7px 9px; box-shadow: 0 1px 4px rgba(0,0,0,0.25); cursor: pointer; opacity: ${isDone ? '0.72' : '1'}; transition: all 0.15s ease;" onclick="window.tripPlanner.openEquipmentNeedPdf(${JSON.stringify(item).replace(/"/g, '&quot;')})" onmouseover="this.style.borderColor='${isDone ? '#34d399' : '#fbbf24'}';" onmouseout="this.style.borderColor='${isDone ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.35)'}';" title="Click to view source Checklist PDF">
+      <div class="scheduled-equipment-card ${isDone ? 'completed-equipment-card' : ''}" data-eqkey="${this.escapeHtml(item._eqKey || item.id)}" style="background: var(--bg-primary); border: 1px solid ${isDone ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.35)'}; border-left: 4px solid ${isDone ? '#10b981' : '#f59e0b'}; border-radius: 6px; padding: 7px 9px; box-shadow: 0 1px 4px rgba(0,0,0,0.25); cursor: pointer; opacity: ${isDone ? '0.72' : '1'}; transition: all 0.15s ease; overflow: hidden;" onclick="window.tripPlanner.openEquipmentNeedPdf(${safeItemJson})" onmouseover="this.style.borderColor='${isDone ? '#34d399' : '#fbbf24'}';" onmouseout="this.style.borderColor='${isDone ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.35)'}';" title="${isAudit ? 'Click to view Equipment Audit Report' : 'Click to view source Checklist PDF'}">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 6px;">
           <div style="display: flex; align-items: flex-start; gap: 7px; flex: 1; min-width: 0;">
-            <input type="checkbox" ${isDone ? 'checked' : ''} onclick="event.stopPropagation(); window.tripPlanner.toggleScheduledEquipment('${this.escapeJs(item._eqKey || item.id)}')" style="cursor: pointer; margin-top: 3px; accent-color: #10b981; width: 14px; height: 14px;" title="${isDone ? 'Delivered (click to revert)' : 'Click to mark delivered'}">
+            <input type="checkbox" ${isDone ? 'checked' : ''} onclick="event.stopPropagation(); window.tripPlanner.toggleScheduledEquipment('${this.escapeJs(item._eqKey || item.id)}')" style="cursor: pointer; margin-top: 3px; accent-color: #10b981; width: 14px; height: 14px; flex-shrink: 0;" title="${isDone ? 'Delivered (click to revert)' : 'Click to mark delivered'}">
             <div style="flex: 1; min-width: 0;">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px;">
-                <span style="font-weight: 700; font-size: 12px; color: ${isDone ? '#94a3b8' : '#f8fafc'}; text-decoration: ${isDone ? 'line-through' : 'none'}; display: flex; align-items: center; gap: 4px;">
-                  <span>${icon}</span> ${item.equipmentType === 'AED' && (/needs\s*(?:replacement\s*)?(?:aed\s*)?battery/i.test(item.notes || '') || /needs\s*aed\s*battery/i.test(item.desc || '')) ? 'Needs AED Battery' : (item.equipmentType === 'AED' && (/needs\s*aed\s*pads/i.test(item.notes || '') || (item.desc || '').toLowerCase() === 'needs aed pads') ? 'Needs AED Pads' : this.escapeHtml(item.equipmentType))}
-                </span>
-                <div style="display: flex; align-items: center; gap: 4px;">
+              <div style="font-weight: 700; font-size: 12px; color: ${isDone ? '#94a3b8' : '#f8fafc'}; text-decoration: ${isDone ? 'line-through' : 'none'}; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; line-height: 1.25; margin-bottom: 3px;">
+                <span>${icon}</span><span>${titleLabel}</span>
+              </div>
+              ${(isDone || item.vehicleNumber) ? `
+                <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 4px;">
                   ${isDone ? `
-                    <span class="badge" style="background: rgba(16, 185, 129, 0.25); color: #a7f3d0; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 3px;">
+                    <span class="badge" style="background: rgba(16, 185, 129, 0.22); color: #a7f3d0; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 3px; white-space: nowrap;">
                       ✅ Delivered${item.completedDate ? ` (${this.escapeHtml(item.completedDate)})` : ''}
                     </span>
                   ` : ''}
                   ${item.vehicleNumber ? `
-                    <span class="badge" style="background: rgba(234, 179, 8, 0.2); color: #fde047; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px;">
+                    <span class="badge" style="background: rgba(234, 179, 8, 0.2); color: #fde047; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; white-space: nowrap;">
                       🚛 Unit ${this.escapeHtml(item.vehicleNumber)}
                     </span>
                   ` : ''}
                 </div>
-              </div>
-              <div style="font-size: 11px; color: ${isDone ? '#94a3b8' : '#cbd5e1'}; text-decoration: ${isDone ? 'line-through' : 'none'}; margin-bottom: 3px; line-height: 1.3;">
+              ` : ''}
+              <div style="font-size: 11px; color: ${isDone ? '#94a3b8' : '#cbd5e1'}; text-decoration: ${isDone ? 'line-through' : 'none'}; margin-bottom: 4px; line-height: 1.3; word-break: break-word;">
                 ${this.escapeHtml(item.notes || 'Equipment defect / need')}
               </div>
               <div style="font-size: 10px; color: #94a3b8; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                 <span style="color: #60a5fa;">👷 Crew ${this.escapeHtml(item.crewId)}</span>
                 ${item.foreman ? `<span style="color: #94a3b8;">(${this.escapeHtml(item.foreman)})</span>` : ''}
                 ${item.location ? `<span style="color: #93c5fd;">📍 ${this.escapeHtml(item.location)}</span>` : ''}
-                <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 8.5px; padding: 1px 4px; border-radius: 3px; font-weight: 700;" title="Click to view source Checklist PDF">
-                  📄 View PDF
-                </span>
+                ${isAudit ? `
+                  <span class="badge" style="background: rgba(139, 92, 246, 0.18); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.4); font-size: 8.5px; padding: 1px 5px; border-radius: 3px; font-weight: 700;" title="Click to view Equipment Audit Report">
+                    📋 View Audit
+                  </span>
+                ` : `
+                  <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 8.5px; padding: 1px 4px; border-radius: 3px; font-weight: 700;" title="Click to view source Checklist PDF">
+                    📄 View PDF
+                  </span>
+                `}
               </div>
             </div>
           </div>
-          <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 5px; margin-left: 4px;">
+          <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 5px; margin-left: 4px; flex-shrink: 0;">
             ${!isDone ? `
-              <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #a7f3d0; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.markEquipmentNeedResolved(${JSON.stringify(item).replace(/"/g, '&quot;')})" title="Mark Delivered & Resolved">
+              <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #a7f3d0; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.markEquipmentNeedResolved(${safeItemJson}, '${safeDateKey}')" title="Mark Delivered & Resolved">
                 ✅ Delivered
               </button>
             ` : `
@@ -10891,16 +10918,17 @@ class TripPlannerApp {
         const isFe = (item.equipmentType || '').toLowerCase().includes('extinguisher') || (item.equipmentType || '').toLowerCase().includes('fire');
         const isFa = (item.equipmentType || '').toLowerCase().includes('aid') || (item.equipmentType || '').toLowerCase().includes('eye');
         const icon = isAed ? '⚡' : (isFe ? '🧯' : (isFa ? '🩹' : '🚗'));
+        const isAudit = this.isEquipmentAuditNeed(item);
 
         itemCard.innerHTML = `
           <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 6px;">
             <div style="flex: 1; min-width: 0;">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; margin-bottom: 3px;">
                 <span style="font-size: 11.5px; font-weight: 700; color: #f8fafc; display: flex; align-items: center; gap: 4px;">
                   <span>${icon}</span> ${item.equipmentType === 'AED' && (/needs\s*(?:replacement\s*)?(?:aed\s*)?battery/i.test(item.notes || '') || /needs\s*aed\s*battery/i.test(item.desc || '')) ? 'Needs AED Battery' : (item.equipmentType === 'AED' && (/needs\s*aed\s*pads/i.test(item.notes || '') || (item.desc || '').toLowerCase() === 'needs aed pads') ? 'Needs AED Pads' : this.escapeHtml(item.equipmentType))}
                 </span>
                 ${item.vehicleNumber ? `
-                  <span class="badge" style="background: rgba(234, 179, 8, 0.18); color: #fde047; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px;">
+                  <span class="badge" style="background: rgba(234, 179, 8, 0.18); color: #fde047; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; white-space: nowrap;">
                     🚛 Unit ${this.escapeHtml(item.vehicleNumber)}
                   </span>
                 ` : ''}
@@ -10908,17 +10936,23 @@ class TripPlannerApp {
               <div style="font-size: 10.5px; color: #cbd5e1; margin-bottom: 4px; line-height: 1.3; word-break: break-word;">
                 ${this.escapeHtml(item.notes || 'Equipment defect / replacement needed')}
               </div>
-              <div style="display: flex; justify-content: space-between; align-items: center; font-size: 9.5px; color: #94a3b8;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 9.5px; color: #94a3b8;">
                 <div style="display: flex; align-items: center; gap: 6px;">
                   <span>📅 ${this.escapeHtml(item.reportDate || 'Recent')}</span>
-                  <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 8.5px; padding: 1px 5px; border-radius: 3px; font-weight: 700; cursor: pointer;" title="Click to view original PDF checklist">
-                    📄 View PDF
-                  </span>
+                  ${isAudit ? `
+                    <span class="badge" style="background: rgba(139, 92, 246, 0.18); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.4); font-size: 8.5px; padding: 1px 5px; border-radius: 3px; font-weight: 700; cursor: pointer;" title="Click to view Equipment Audit Report">
+                      📋 View Audit
+                    </span>
+                  ` : `
+                    <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 8.5px; padding: 1px 5px; border-radius: 3px; font-weight: 700; cursor: pointer;" title="Click to view original PDF checklist">
+                      📄 View PDF
+                    </span>
+                  `}
                 </div>
                 <span style="color: #f87171; font-weight: 600;">⚠️ ${this.escapeHtml(item.status || 'Needs Attention')}</span>
               </div>
             </div>
-            <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
+            <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;">
               <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 9px; color: #a7f3d0; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); font-weight: 700; cursor: pointer; border-radius: 3px; white-space: nowrap;" onclick="event.stopPropagation(); window.tripPlanner.markEquipmentNeedResolved(${JSON.stringify(item).replace(/"/g, '&quot;')})" title="Mark Delivered / Resolved">
                 ✅ Done
               </button>
@@ -10937,6 +10971,27 @@ class TripPlannerApp {
    */
   openEquipmentNeedPdf(item) {
     if (!item) return;
+
+    // Route Equipment Audit items to the Equipment Audit Report / PDF viewer instead of Monthly Checklist PDF lookup
+    if (this.isEquipmentAuditNeed(item)) {
+      const srcId = String(item.sourceEmailId || '').trim();
+      const requestId = srcId.startsWith('audit:') ? srcId.slice(6).trim() : '';
+      const campMatch = String(item.notes || '').match(/Equipment\s*Audit\s*:\s*([^)]+)\)/i);
+      const campaignName = campMatch ? campMatch[1].trim() : '';
+      if (window.equipmentAuditsEngine && typeof window.equipmentAuditsEngine.openAuditReportModal === 'function') {
+        window.equipmentAuditsEngine.openAuditReportModal({
+          requestId,
+          jobNumber: item.crewId || item.rawCrewId || '',
+          foremanName: item.foreman || '',
+          campaignName,
+          highlightUnit: item.vehicleNumber || '',
+          highlightEquipType: item.equipmentType || ''
+        });
+        return;
+      }
+      alert('Equipment Audit viewer is not loaded yet. Please open Equipment → Equipment Audits.');
+      return;
+    }
 
     let emailId = item.sourceEmailId || item.emailId || '';
     let subject = item.emailSubject || item.subject || '';
@@ -10986,11 +11041,12 @@ class TripPlannerApp {
   /**
    * Marks a safety equipment need as resolved
    */
-  async markEquipmentNeedResolved(item) {
+  async markEquipmentNeedResolved(item, overrideDateKey = null) {
     if (!item) return;
     try {
       const today = new Date();
       const todayFormatted = `${String(today.getMonth() + 1).padStart(2, '0')}/${String(today.getDate()).padStart(2, '0')}/${today.getFullYear()}`;
+      let resolvedDateKey = overrideDateKey ? String(overrideDateKey).trim() : '';
 
       // Check if it's the synthesized Truck 2108 AED or Unit X9 Fire Extinguisher or real row
       let resolvedKeys = [];
@@ -11027,7 +11083,8 @@ class TripPlannerApp {
         this.db.addDismissedTask('safety_equip_x9_fe');
       }
 
-      // If scheduled in calendar, DO NOT delete - mark resolved/completed and preserve on trip planner
+      // First resolve matching scheduled calendar entries so we honor the scheduled Trip Planner day!
+      const matchedScheduledEntries = [];
       if (this.scheduledEquipmentNeeds) {
         const targetEqKey = item._eqKey || item.id;
         const targetCrewSig = this.getSignificantJobNumber(item.crewId || '').toLowerCase();
@@ -11052,15 +11109,28 @@ class TripPlannerApp {
           }
 
           if (entry && isMatch) {
-            entry.completed = true;
-            entry.isCompleted = true;
-            entry.completedDate = todayFormatted;
-            if (entry.item) {
-              entry.item.resolved = true;
-              entry.item.isResolved = true;
-              entry.item.completed = true;
-              entry.item.completedDate = todayFormatted;
+            matchedScheduledEntries.push(entry);
+            if (!resolvedDateKey && entry.dateKey) {
+              resolvedDateKey = String(entry.dateKey).trim();
             }
+          }
+        });
+      }
+
+      // Use the Trip Planner scheduled day (e.g. 12/01/2026) when completed on the calendar; fall back to today otherwise
+      const effectiveCompletedDate = this.formatDateKeyToMdy(resolvedDateKey) || todayFormatted;
+
+      if (matchedScheduledEntries.length > 0) {
+        matchedScheduledEntries.forEach((entry) => {
+          const entryDateMdy = this.formatDateKeyToMdy(entry.dateKey) || effectiveCompletedDate;
+          entry.completed = true;
+          entry.isCompleted = true;
+          entry.completedDate = entryDateMdy;
+          if (entry.item) {
+            entry.item.resolved = true;
+            entry.item.isResolved = true;
+            entry.item.completed = true;
+            entry.item.completedDate = entryDateMdy;
           }
         });
         this.saveScheduledEquipmentNeeds();
@@ -11071,10 +11141,10 @@ class TripPlannerApp {
         const targetRow = eqTable.rows.find(r => r._rowIdx === rowIdx || eqTable.rows.indexOf(r) + 2 === rowIdx);
         if (targetRow) {
           targetRow['Status'] = 'Resolved';
-          targetRow['Resolved On'] = todayFormatted;
+          targetRow['Resolved On'] = effectiveCompletedDate;
           if (eqTable.rawGrid && eqTable.rawGrid[rowIdx - 1]) {
             eqTable.rawGrid[rowIdx - 1][7] = 'Resolved'; // Col H
-            eqTable.rawGrid[rowIdx - 1][13] = todayFormatted; // Col N
+            eqTable.rawGrid[rowIdx - 1][13] = effectiveCompletedDate; // Col N
           }
           await this.db.addMutation({
             action: 'UPDATE_CELL',
@@ -11094,7 +11164,7 @@ class TripPlannerApp {
             col: 14,
             header: 'Resolved On',
             oldValue: '',
-            value: todayFormatted
+            value: effectiveCompletedDate
           });
         }
       }
@@ -11143,7 +11213,7 @@ class TripPlannerApp {
     const isCurrentlyDone = !!(entry.completed || entry.isCompleted || (entry.item && (entry.item.resolved || entry.item.isResolved || entry.item.completed)));
 
     if (!isCurrentlyDone) {
-      await this.markEquipmentNeedResolved(item);
+      await this.markEquipmentNeedResolved(item, entry.dateKey || null);
     } else {
       entry.completed = false;
       entry.isCompleted = false;
