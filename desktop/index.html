@@ -3831,9 +3831,9 @@
   <script src="js/aging.js?v=20260901_25"></script>
   <script src="js/drug-testing.js?v=20260902_1"></script>
   <script src="js/ppe-tracking.js?v=20261124_01"></script>
-  <script src="js/incident-reports.js?v=20261116_01"></script>
+  <script src="js/incident-reports.js?v=20261203_01"></script>
   <script src="js/site-audits.js?v=20261119_02"></script>
-  <script src="js/equipment-audits.js?v=20261203_02"></script>
+  <script src="js/equipment-audits.js?v=20261203_03"></script>
   <script src="js/foreman-report-card.js?v=20261202_01"></script>
   <script src="js/weekly-summary.js?v=20261014_03"></script>
   <script src="js/fiscal-year.js?v=20261001_04"></script>
@@ -4596,75 +4596,61 @@
         }
 
         try {
-          console.log('🚀 [Startup Scans] Initiating automated background email scans...');
+          console.log('🚀 [Startup Scans] Initiating automated background email scans (sequential)...');
 
-          // 1. Start Process Safety Emails (JHAs, Weekly Safety Meetings, Monthly Checklists)
-          if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.runProcessEmails === 'function') {
-            try {
-              console.log('[Startup Scans] Starting Process Safety Emails in background...');
-              window.safetyComplianceEngine.runProcessEmails({
-                runInBackground: true,
-                silent: true,
-                reportTypeFilter: 'ALL',
-                daysBack: 7,
-                newOnlyMode: true,
-                skipPdfExtraction: true
-              }).catch(safetyErr => {
-                console.warn('[Startup Scans] Safety email scan error:', safetyErr);
-              });
-            } catch (safetyErr) {
-              console.warn('[Startup Scans] Safety email scan error:', safetyErr);
-            }
-          }
-
-          // Polite 500ms stagger so both floating notification pills animate in cleanly
-          await new Promise(r => setTimeout(r, 500));
-
-          // 2. Start Scan Gmail For Incident Reports
+          // 1. Scan Gmail for Incident Reports first (fast targeted query)
           if (window.incidentReportsEngine && typeof window.incidentReportsEngine.scanEmails === 'function') {
             try {
               console.log('[Startup Scans] Starting Incident Reports scan in background...');
-              window.incidentReportsEngine.scanEmails(false, {
+              await window.incidentReportsEngine.scanEmails(false, {
                 runInBackground: true,
                 silent: true
-              }).catch(incErr => {
-                console.warn('[Startup Scans] Incident email scan error:', incErr);
               });
             } catch (incErr) {
               console.warn('[Startup Scans] Incident email scan error:', incErr);
             }
           }
 
-          // Polite 500ms stagger before starting Site Audits background scan
-          await new Promise(r => setTimeout(r, 500));
-
-          // 3. Start Scan Gmail For Site Audits
+          // 2. Scan Gmail for Site Audits (runs after Incident Reports to avoid concurrent Gmail/GAS throttling)
           if (window.siteAuditsEngine && typeof window.siteAuditsEngine.scanEmails === 'function') {
             try {
               console.log('[Startup Scans] Starting Site Audits scan in background...');
-              window.siteAuditsEngine.scanEmails(false, {
+              await window.siteAuditsEngine.scanEmails(false, {
                 runInBackground: true,
                 silent: true
-              }).catch(saErr => {
-                console.warn('[Startup Scans] Site audits email scan error:', saErr);
               });
             } catch (saErr) {
               console.warn('[Startup Scans] Site audits email scan error:', saErr);
             }
           }
 
-          // Polite 500ms stagger before scanning EcoOnline weekly JHA Quality Failures
-          await new Promise(r => setTimeout(r, 500));
+          // 3. Process Safety Emails (JHAs, Weekly Safety Meetings, Monthly Checklists — also triggers JHA Failures scan on completion)
+          let ranSafetyEmails = false;
+          if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.runProcessEmails === 'function') {
+            try {
+              console.log('[Startup Scans] Starting Process Safety Emails in background...');
+              await window.safetyComplianceEngine.runProcessEmails({
+                runInBackground: true,
+                silent: true,
+                reportTypeFilter: 'ALL',
+                daysBack: 7,
+                newOnlyMode: true,
+                skipPdfExtraction: true
+              });
+              const safetyWidget = document.getElementById('safety-emails-bg-widget');
+              ranSafetyEmails = !safetyWidget || !safetyWidget.classList.contains('error');
+            } catch (safetyErr) {
+              console.warn('[Startup Scans] Safety email scan error:', safetyErr);
+            }
+          }
 
-          // 4. Start Scan Gmail For EcoOnline Field iD JHA Quality Failures (auto-backfills on first run)
-          if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.scanJhaFailureEmails === 'function') {
+          // 4. Fallback: scan EcoOnline JHA Quality Failures if Process Safety Emails did not complete cleanly
+          if (!ranSafetyEmails && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.scanJhaFailureEmails === 'function') {
             try {
               console.log('[Startup Scans] Starting EcoOnline JHA Quality Failures scan in background...');
-              window.safetyComplianceEngine.scanJhaFailureEmails({
+              await window.safetyComplianceEngine.scanJhaFailureEmails({
                 daysBack: 30,
                 silent: true
-              }).catch(jfErr => {
-                console.warn('[Startup Scans] JHA failures email scan error:', jfErr);
               });
             } catch (jfErr) {
               console.warn('[Startup Scans] JHA failures email scan error:', jfErr);

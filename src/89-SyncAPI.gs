@@ -5634,16 +5634,19 @@ function getIncidentEmailAttachments(emailId, subject, options) {
 function scanIncidentReportEmails(options) {
   try {
     options = options || {};
+    var startTime = Date.now();
     var ss = typeof getActiveSpreadsheetSafe === 'function' ? getActiveSpreadsheetSafe() : SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) return { success: false, error: 'Active spreadsheet not accessible' };
 
-    ensureRecommendedCompanionSheetsExist(ss);
-
     var sheetName = typeof SHEET_INCIDENT_REPORTS !== 'undefined' ? SHEET_INCIDENT_REPORTS : 'Incident Reports';
     var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      ensureRecommendedCompanionSheetsExist(ss);
+      sheet = ss.getSheetByName(sheetName);
+    }
     if (!sheet) return { success: false, error: 'Incident Reports sheet could not be created' };
 
-    // Build set of existing Email IDs and matching map of existing incidents
+    // Build set of existing Email IDs (including Modified revision IDs stored in Notes) and matching map
     var existingIds = {};
     var existingReportsByMatch = {};
     var lastRow = sheet.getLastRow();
@@ -5658,6 +5661,21 @@ function scanIncidentReportEmails(options) {
         var erRow = allExistingVals[e];
         var eid = String(erRow[14] || '').trim(); // col 15 (0-indexed 14)
         if (eid) existingIds[eid] = true;
+
+        var erNotesStr = String(erRow[17] || '').trim();
+        if (erNotesStr && erNotesStr.indexOf('REVISIONS:') !== -1) {
+          var exRevMatch = erNotesStr.match(/REVISIONS:(\[.*?\])/);
+          if (exRevMatch) {
+            try {
+              var exRevs = JSON.parse(exRevMatch[1]);
+              for (var xr = 0; xr < exRevs.length; xr++) {
+                if (exRevs[xr] && exRevs[xr].emailId) {
+                  existingIds[String(exRevs[xr].emailId).trim()] = true;
+                }
+              }
+            } catch (exRevErr) {}
+          }
+        }
 
         var erJob = String(erRow[4] || '').trim().replace(/^job\s*#?\s*/i, '').replace(/^0+/, '');
         var erEmp = String(erRow[6] || '')
@@ -5681,7 +5699,7 @@ function scanIncidentReportEmails(options) {
             unit: String(erRow[9] || '').trim(),
             ticket: String(erRow[10] || '').trim(),
             addressLocation: String(erRow[8] || '').trim(),
-            notes: String(erRow[17] || '').trim()
+            notes: erNotesStr
           };
         }
       }
@@ -5726,123 +5744,133 @@ function scanIncidentReportEmails(options) {
       }
     }
 
-    // Multi-query search in Gmail to guarantee all incident report emails are found
-    var maxThreads = options.maxThreads || 100;
-    var searchQueries = [
-      'from:mptablets@mountainpower.com',
-      'subject:"Incident Report"',
-      'from:mptablets@mountainpower.com subject:"Incident Report"',
-      'from:mptablets@mountainpower.com "Incident Report"',
-      'label:incident-reports'
-    ];
+    // Single targeted Gmail query (already deduplicated & sorted newest-to-oldest by Gmail).
+    // Avoids fetching unrelated JHA/Site Audit tablet emails and avoids O(N log N) getLastMessageDate() RPC storms.
+    var maxThreads = parseInt(options.maxThreads, 10) || 100;
+    var daysBack = parseInt(options.daysBack, 10) || 0;
+    var dateFilter = (daysBack > 0 && options.allHistory !== true)
+      ? (' newer_than:' + daysBack + 'd')
+      : '';
+    var searchQuery = '(subject:"Incident Report" OR (from:mptablets@mountainpower.com subject:incident) OR (from:mptablets@mountainpower.com "Incident Report") OR label:incident-reports)' + dateFilter;
 
-    var threadsMap = {};
     var threads = [];
-
-    for (var q = 0; q < searchQueries.length; q++) {
-      try {
-        var found = GmailApp.search(searchQueries[q], 0, maxThreads);
-        if (found && found.length > 0) {
-          for (var f = 0; f < found.length; f++) {
-            var tid = found[f].getId();
-            if (!threadsMap[tid]) {
-              threadsMap[tid] = true;
-              threads.push(found[f]);
-            }
-          }
-        }
-      } catch (qErr) {
-        Logger.log('Search error for query "' + searchQueries[q] + '": ' + qErr);
-      }
+    try {
+      threads = GmailApp.search(searchQuery, 0, maxThreads) || [];
+    } catch (qErr) {
+      Logger.log('scanIncidentReportEmails search error for "' + searchQuery + '": ' + qErr);
     }
 
-    // Sort all threads newest to oldest so recent incidents are prioritized
-    threads.sort(function(a, b) {
-      var da = a.getLastMessageDate() ? a.getLastMessageDate().getTime() : 0;
-      var db = b.getLastMessageDate() ? b.getLastMessageDate().getTime() : 0;
-      return db - da;
-    });
-
     var newCount = 0;
+    var updatedCount = 0;
     var skippedCount = 0;
+    var hasMore = false;
     var newRows = [];
-    var startTime = new Date().getTime();
+    var crewLeadCache = {};
+    var batchSize = 25;
+    var hitTimeout = false;
 
-    for (var t = 0; t < threads.length; t++) {
-      // 22-second circuit breaker to prevent Google Web App HTTP gateway timeout (25-30s limit)
-      if (new Date().getTime() - startTime > 22000) {
-        Logger.log('scanIncidentReportEmails: Approaching Web App timeout limit (22s). Halting loop and saving ' + newRows.length + ' new reports.');
+    for (var chunkStart = 0; chunkStart < threads.length; chunkStart += batchSize) {
+      // 20-second circuit breaker to stay well inside Google Web App HTTP gateway limits
+      if (Date.now() - startTime > 20000) {
+        hasMore = true;
+        Logger.log('scanIncidentReportEmails: Approaching Web App timeout limit (20s) before thread chunk ' + chunkStart + '. Halting loop and saving ' + newRows.length + ' new reports.');
         break;
       }
 
-      var thread = threads[t];
-      var msgs = thread.getMessages();
-      // Reverse messages so newest in thread is processed first
-      msgs.reverse();
+      var threadChunk = threads.slice(chunkStart, Math.min(chunkStart + batchSize, threads.length));
+      var chunkMessagesList = GmailApp.getMessagesForThreads(threadChunk);
 
-      for (var m = 0; m < msgs.length; m++) {
-        var msg = msgs[m];
-        var msgId = msg.getId();
-        if (existingIds[msgId]) {
-          skippedCount++;
-          continue;
+      for (var t = 0; t < chunkMessagesList.length; t++) {
+        if (Date.now() - startTime > 20000) {
+          hasMore = true;
+          hitTimeout = true;
+          Logger.log('scanIncidentReportEmails: Approaching Web App timeout limit (20s). Halting loop and saving ' + newRows.length + ' new reports.');
+          break;
         }
 
-        var subject = msg.getSubject() || '';
-        // Skip messages that do not contain Incident Report in subject or thread
-        if (subject.toLowerCase().indexOf('incident report') === -1 && subject.toLowerCase().indexOf('incident') === -1) {
-          continue;
-        }
+        var msgs = chunkMessagesList[t] || [];
+        // Reverse messages so newest in thread is processed first
+        msgs.reverse();
 
-        var receivedDate = msg.getDate();
-        var attachments = msg.getAttachments();
-
-        var pdfAtt = null;
-        var photoCount = 0;
-
-        for (var a = 0; a < attachments.length; a++) {
-          var att = attachments[a];
-          var aName = att.getName().toLowerCase();
-          var aType = (att.getContentType() || '').toLowerCase();
-          if (aType === 'application/pdf' || aName.endsWith('.pdf')) {
-            if (!pdfAtt) pdfAtt = att;
-          } else if (aType.indexOf('image/') !== -1 || aName.endsWith('.jpg') || aName.endsWith('.jpeg') || aName.endsWith('.png')) {
-            photoCount++;
+        for (var m = 0; m < msgs.length; m++) {
+          if (Date.now() - startTime > 20000) {
+            hasMore = true;
+            hitTimeout = true;
+            break;
           }
-        }
 
-        var parsed = {
-          dateOfIncident: '',
-          timeOfIncident: '',
-          jobNumber: '',
-          foreman: '',
-          involvedEmployees: '',
-          incidentType: 'General Incident',
-          addressLocation: '',
-          unitNumber: '',
-          ticketNumber: '',
-          explanation: '',
-          avoidableActions: '',
-          pdfFilename: pdfAtt ? pdfAtt.getName() : ''
-        };
+          var msg = msgs[m];
+          var msgId = msg.getId();
+          if (existingIds[msgId]) {
+            skippedCount++;
+            continue;
+          }
 
-        // Extract employee from subject if possible
-        var sEmpMatch = subject.match(/Incident Report\s+([^(\-]+?)(?:\s*\(|\s*-|$)/i);
-        if (sEmpMatch && sEmpMatch[1].trim()) {
-          parsed.involvedEmployees = sEmpMatch[1].trim();
-        }
+          var subject = msg.getSubject() || '';
+          // Skip messages that do not contain Incident Report in subject or thread
+          if (subject.toLowerCase().indexOf('incident report') === -1 && subject.toLowerCase().indexOf('incident') === -1) {
+            continue;
+          }
 
-        // Attempt text extraction from PDF (budgeted to avoid timeout)
-        var pdfText = '';
-        if (pdfAtt && typeof extractTextFromPDF === 'function') {
-          if (new Date().getTime() - startTime < 16000) {
-            try {
-              pdfText = extractTextFromPDF(pdfAtt, 2.5 * 1024 * 1024) || '';
-            } catch (ocrErr) {
-              Logger.log('OCR error for ' + subject + ': ' + ocrErr);
+          var receivedDate = msg.getDate();
+          var attachments = msg.getAttachments();
+
+          var pdfAtt = null;
+          var photoCount = 0;
+
+          for (var a = 0; a < attachments.length; a++) {
+            var att = attachments[a];
+            var aName = att.getName().toLowerCase();
+            var aType = (att.getContentType() || '').toLowerCase();
+            if (aType === 'application/pdf' || aName.endsWith('.pdf')) {
+              if (!pdfAtt) pdfAtt = att;
+            } else if (aType.indexOf('image/') !== -1 || aName.endsWith('.jpg') || aName.endsWith('.jpeg') || aName.endsWith('.png')) {
+              photoCount++;
             }
           }
-        }
+
+          var parsed = {
+            dateOfIncident: '',
+            timeOfIncident: '',
+            jobNumber: '',
+            foreman: '',
+            involvedEmployees: '',
+            incidentType: 'General Incident',
+            addressLocation: '',
+            unitNumber: '',
+            ticketNumber: '',
+            explanation: '',
+            avoidableActions: '',
+            pdfFilename: pdfAtt ? pdfAtt.getName() : ''
+          };
+
+          // Extract employee from subject if possible
+          var sEmpMatch = subject.match(/Incident Report\s+([^(\-]+?)(?:\s*\(|\s*-|$)/i);
+          if (sEmpMatch && sEmpMatch[1].trim()) {
+            parsed.involvedEmployees = sEmpMatch[1].trim();
+          }
+
+          // Attempt text extraction from PDF (budgeted to avoid timeout; defer remaining PDFs to follow-up pass)
+          var pdfText = '';
+          if (pdfAtt && typeof extractTextFromPDF === 'function') {
+            var pdfSize = pdfAtt.getSize();
+            if (pdfSize <= 2.5 * 1024 * 1024) {
+              var elapsedMs = Date.now() - startTime;
+              if (elapsedMs >= 15000 && (newRows.length > 0 || updatedCount > 0)) {
+                hasMore = true;
+                hitTimeout = true;
+                Logger.log('scanIncidentReportEmails: OCR budget reached (15s) with ' + newRows.length + ' new / ' + updatedCount + ' updated; deferring remaining PDFs to next pass.');
+                break;
+              }
+              if (elapsedMs < 21000) {
+                try {
+                  pdfText = extractTextFromPDF(pdfAtt, 2.5 * 1024 * 1024) || '';
+                } catch (ocrErr) {
+                  Logger.log('OCR error for ' + subject + ': ' + ocrErr);
+                }
+              }
+            }
+          }
 
         var fullContent = (pdfText || '') + '\n' + (msg.getPlainBody() || '');
 
@@ -5986,8 +6014,11 @@ function scanIncidentReportEmails(options) {
           } else if (foremanByJob[cleanJob]) {
             parsed.foreman = foremanByJob[cleanJob];
           } else if (typeof getCrewLead === 'function') {
-            var cl = getCrewLead(parsed.jobNumber);
-            if (cl && cl.name) parsed.foreman = cl.name;
+            if (!(parsed.jobNumber in crewLeadCache)) {
+              var cl = getCrewLead(parsed.jobNumber);
+              crewLeadCache[parsed.jobNumber] = (cl && cl.name) ? cl.name : '';
+            }
+            if (crewLeadCache[parsed.jobNumber]) parsed.foreman = crewLeadCache[parsed.jobNumber];
           }
         }
         if (!parsed.foreman && parsed.pdfSupervisor) {
@@ -6086,6 +6117,7 @@ function scanIncidentReportEmails(options) {
           matchedExisting.notes = updatedNotes;
 
           existingIds[msgId] = true;
+          updatedCount++;
           Logger.log('scanIncidentReportEmails: Linked modification ' + (modTag || 'Modified') + ' (msgId: ' + msgId + ') to existing row ' + updateRowIdx);
           continue;
         }
@@ -6132,7 +6164,10 @@ function scanIncidentReportEmails(options) {
         newRows.push(rowVals);
         existingIds[msgId] = true;
         newCount++;
+        }
+        if (hitTimeout) break;
       }
+      if (hitTimeout) break;
     }
 
     if (newRows.length > 0) {
@@ -6140,9 +6175,19 @@ function scanIncidentReportEmails(options) {
       Logger.log('scanIncidentReportEmails: Added ' + newRows.length + ' incident reports to ' + sheetName);
     }
 
+    if ((newRows.length > 0 || updatedCount > 0 || options.rescan === true) && typeof patchSyncSnapshotInDrive === 'function' && (Date.now() - startTime < 22000)) {
+      try {
+        var incModMap = {};
+        incModMap[sheetName] = true;
+        patchSyncSnapshotInDrive(incModMap, false);
+      } catch (snapErr) {
+        Logger.log('scanIncidentReportEmails Drive snapshot patch warning: ' + snapErr);
+      }
+    }
+
     // Build complete table object to return to caller for instant local DB update
     var fullData = sheet.getDataRange().getValues();
-    var tableHeaders = fullData[0];
+    var tableHeaders = fullData.length > 0 ? fullData[0] : [];
     var tableRows = [];
     for (var r = 1; r < fullData.length; r++) {
       var rObj = { _rowIdx: r + 1 };
@@ -6155,8 +6200,10 @@ function scanIncidentReportEmails(options) {
     return {
       success: true,
       newCount: newCount,
+      updatedCount: updatedCount,
       skippedCount: skippedCount,
-      totalInSheet: sheet.getLastRow() - 1,
+      hasMore: hasMore,
+      totalInSheet: Math.max(0, fullData.length - 1),
       table: {
         name: sheetName,
         headers: tableHeaders,
@@ -6522,13 +6569,16 @@ function getSiteAuditEmailAttachments(emailId, subject, options) {
 function scanSiteAuditEmails(options) {
   try {
     options = options || {};
+    var startTime = Date.now();
     var ss = typeof getActiveSpreadsheetSafe === 'function' ? getActiveSpreadsheetSafe() : SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) return { success: false, error: 'Active spreadsheet not accessible' };
 
-    ensureRecommendedCompanionSheetsExist(ss);
-
     var sheetName = typeof SHEET_SITE_AUDITS !== 'undefined' ? SHEET_SITE_AUDITS : 'Site Audits';
     var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      ensureRecommendedCompanionSheetsExist(ss);
+      sheet = ss.getSheetByName(sheetName);
+    }
     if (!sheet) return { success: false, error: 'Site Audits sheet could not be created' };
 
     var targetYear = parseInt(options.year, 10) || new Date().getFullYear();
@@ -6602,39 +6652,17 @@ function scanSiteAuditEmails(options) {
       }
     }
 
-    // Search Gmail for Project Site Audit Report emails (buffered by -1 day on Dec 31 to avoid timezone cutoff)
+    // Single targeted Gmail query for Project Site Audit Report emails (already deduplicated & sorted newest-first by Gmail)
     var maxThreads = options.maxThreads || 250;
     var dateFilter = allYears ? '' : (' after:' + (targetYear - 1) + '/12/31');
-    var searchQueries = [
-      'subject:"Project Site Audit Report"' + dateFilter,
-      'from:mptablets@mountainpower.com "Project Site Audit"' + dateFilter
-    ];
+    var searchQuery = '(subject:"Project Site Audit Report" OR (from:mptablets@mountainpower.com "Project Site Audit"))' + dateFilter;
 
-    var threadsMap = {};
     var threads = [];
-    for (var q = 0; q < searchQueries.length; q++) {
-      try {
-        var found = GmailApp.search(searchQueries[q], 0, maxThreads);
-        if (found && found.length > 0) {
-          for (var f = 0; f < found.length; f++) {
-            var tid = found[f].getId();
-            if (!threadsMap[tid]) {
-              threadsMap[tid] = true;
-              threads.push(found[f]);
-            }
-          }
-        }
-      } catch (qErr) {
-        Logger.log('scanSiteAuditEmails search error for "' + searchQueries[q] + '": ' + qErr);
-      }
+    try {
+      threads = GmailApp.search(searchQuery, 0, maxThreads) || [];
+    } catch (qErr) {
+      Logger.log('scanSiteAuditEmails search error for "' + searchQuery + '": ' + qErr);
     }
-
-    // Sort newest threads first
-    threads.sort(function(a, b) {
-      var da = a.getLastMessageDate() ? a.getLastMessageDate().getTime() : 0;
-      var db = b.getLastMessageDate() ? b.getLastMessageDate().getTime() : 0;
-      return db - da;
-    });
 
     var tz = Session.getScriptTimeZone() || 'America/Denver';
     var newCount = 0;
@@ -6642,17 +6670,27 @@ function scanSiteAuditEmails(options) {
     var skippedCount = 0;
     var pendingOcrCount = 0;
     var newRows = [];
-    var startTime = new Date().getTime();
+    var saBatchSize = 25;
+    var saHitTimeout = false;
 
-    for (var t = 0; t < threads.length; t++) {
-      // 22-second circuit breaker to avoid Web App HTTP gateway timeout
-      if (new Date().getTime() - startTime > 22000) {
-        Logger.log('scanSiteAuditEmails: Approaching 22s Web App limit; saving ' + newRows.length + ' new audits.');
+    for (var chunkStart = 0; chunkStart < threads.length; chunkStart += saBatchSize) {
+      if (Date.now() - startTime > 20000) {
+        Logger.log('scanSiteAuditEmails: Approaching 20s Web App limit; saving ' + newRows.length + ' new audits.');
         break;
       }
 
-      var thread = threads[t];
-      var msgs = thread.getMessages();
+      var saThreadChunk = threads.slice(chunkStart, Math.min(chunkStart + saBatchSize, threads.length));
+      var saChunkMessages = GmailApp.getMessagesForThreads(saThreadChunk);
+
+      for (var t = 0; t < saChunkMessages.length; t++) {
+        // 20-second circuit breaker to avoid Web App HTTP gateway timeout
+        if (Date.now() - startTime > 20000) {
+          saHitTimeout = true;
+          Logger.log('scanSiteAuditEmails: Approaching 20s Web App limit; saving ' + newRows.length + ' new audits.');
+          break;
+        }
+
+        var msgs = saChunkMessages[t] || [];
 
       // Collect matching messages in chronological order so thread replies don't create duplicates
       var matchingMsgs = [];
@@ -6859,6 +6897,8 @@ function scanSiteAuditEmails(options) {
         existingIds[msgId] = true;
         newCount++;
       }
+      }
+      if (saHitTimeout) break;
     }
 
     if (newRows.length > 0) {
@@ -7135,10 +7175,12 @@ function scanJhaFailureEmails(options) {
     var ss = typeof getActiveSpreadsheetSafe === 'function' ? getActiveSpreadsheetSafe() : SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) return { success: false, error: 'Active spreadsheet not accessible' };
 
-    ensureRecommendedCompanionSheetsExist(ss);
-
     var sheetName = typeof SHEET_JHA_FAILURES !== 'undefined' ? SHEET_JHA_FAILURES : 'JHA Failures';
     var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      ensureRecommendedCompanionSheetsExist(ss);
+      sheet = ss.getSheetByName(sheetName);
+    }
     if (!sheet) return { success: false, error: 'JHA Failures sheet could not be created' };
 
     var lastRow = sheet.getLastRow();
@@ -7286,11 +7328,6 @@ function scanJhaFailureEmails(options) {
     var query = 'from:noreply@ecompliance.com ("JHA Completed w Failure" OR "JHA received but Failure")' + dateFilter;
 
     var threads = GmailApp.search(query, 0, maxThreads) || [];
-    threads.sort(function(a, b) {
-      var da = a.getLastMessageDate() ? a.getLastMessageDate().getTime() : 0;
-      var db = b.getLastMessageDate() ? b.getLastMessageDate().getTime() : 0;
-      return db - da;
-    });
 
     var tz = Session.getScriptTimeZone() || 'America/Denver';
     var newRows = [];
@@ -7298,58 +7335,78 @@ function scanJhaFailureEmails(options) {
     var qualityCount = 0;
     var skippedCount = 0;
     var hasMore = false;
+    var jfBatchSize = 25;
+    var jfHitTimeout = false;
 
-    for (var t = 0; t < threads.length; t++) {
-      if (Date.now() - startTime > 22000) {
+    for (var jfChunkStart = 0; jfChunkStart < threads.length; jfChunkStart += jfBatchSize) {
+      if (Date.now() - startTime > 20000) {
         hasMore = true;
-        Logger.log('scanJhaFailureEmails: Approaching 22s Web App limit; saving ' + newRows.length + ' new rows.');
+        Logger.log('scanJhaFailureEmails: Approaching 20s Web App limit; saving ' + newRows.length + ' new rows.');
         break;
       }
-      var msgs = threads[t].getMessages();
-      for (var m = 0; m < msgs.length; m++) {
-        var msg = msgs[m];
-        var msgId = msg.getId();
-        var emailDt = msg.getDate();
-        var emailDateStr = emailDt ? Utilities.formatDate(emailDt, tz, 'MM/dd/yyyy') : '';
-        var parsedRows = _parseJhaFailureEmailHtml(msg.getBody());
+      var jfChunk = threads.slice(jfChunkStart, Math.min(jfChunkStart + jfBatchSize, threads.length));
+      var jfChunkMessages = GmailApp.getMessagesForThreads(jfChunk);
 
-        for (var p = 0; p < parsedRows.length; p++) {
-          var item = parsedRows[p];
-          var jwKey = item.jobNumber + '|' + item.weekStartStr;
-          var ejKey = msgId + '|' + item.jobNumber;
-          if (existingJobWeek[jwKey] || existingEmailJob[ejKey]) {
-            skippedCount++;
-            continue;
-          }
-
-          var jtInfo = resolveJtInfoForJob(item.jobNumber);
-          var foreman = resolveForemanForJobWeek(item.jobNumber, item.weekStartStr, item.weekStartMs);
-          var location = jtInfo.location || '';
-          var jobName = jtInfo.jobName || item.emailJobName || '';
-
-          newRows.push([
-            item.weekStartStr,
-            item.dueDateStr,
-            item.jobNumber,
-            jobName,
-            foreman,
-            location,
-            item.rawComments,
-            item.qualityComments,
-            item.hasQualityIssue ? 'Yes' : 'No',
-            item.categoriesStr,
-            item.affectedDatesStr,
-            item.ecoLink,
-            emailDateStr,
-            msgId
-          ]);
-
-          existingJobWeek[jwKey] = true;
-          existingEmailJob[ejKey] = true;
-          newCount++;
-          if (item.hasQualityIssue) qualityCount++;
+      for (var t = 0; t < jfChunkMessages.length; t++) {
+        if (Date.now() - startTime > 20000) {
+          hasMore = true;
+          jfHitTimeout = true;
+          Logger.log('scanJhaFailureEmails: Approaching 20s Web App limit; saving ' + newRows.length + ' new rows.');
+          break;
         }
+        var msgs = jfChunkMessages[t] || [];
+        for (var m = 0; m < msgs.length; m++) {
+          if (Date.now() - startTime > 20000) {
+            hasMore = true;
+            jfHitTimeout = true;
+            break;
+          }
+          var msg = msgs[m];
+          var msgId = msg.getId();
+          var emailDt = msg.getDate();
+          var emailDateStr = emailDt ? Utilities.formatDate(emailDt, tz, 'MM/dd/yyyy') : '';
+          var parsedRows = _parseJhaFailureEmailHtml(msg.getBody());
+
+          for (var p = 0; p < parsedRows.length; p++) {
+            var item = parsedRows[p];
+            var jwKey = item.jobNumber + '|' + item.weekStartStr;
+            var ejKey = msgId + '|' + item.jobNumber;
+            if (existingJobWeek[jwKey] || existingEmailJob[ejKey]) {
+              skippedCount++;
+              continue;
+            }
+
+            var jtInfo = resolveJtInfoForJob(item.jobNumber);
+            var foreman = resolveForemanForJobWeek(item.jobNumber, item.weekStartStr, item.weekStartMs);
+            var location = jtInfo.location || '';
+            var jobName = jtInfo.jobName || item.emailJobName || '';
+
+            newRows.push([
+              item.weekStartStr,
+              item.dueDateStr,
+              item.jobNumber,
+              jobName,
+              foreman,
+              location,
+              item.rawComments,
+              item.qualityComments,
+              item.hasQualityIssue ? 'Yes' : 'No',
+              item.categoriesStr,
+              item.affectedDatesStr,
+              item.ecoLink,
+              emailDateStr,
+              msgId
+            ]);
+
+            existingJobWeek[jwKey] = true;
+            existingEmailJob[ejKey] = true;
+            newCount++;
+            if (item.hasQualityIssue) qualityCount++;
+          }
+        }
+        if (jfHitTimeout) break;
       }
+      if (jfHitTimeout) break;
     }
 
     if (newRows.length > 0) {

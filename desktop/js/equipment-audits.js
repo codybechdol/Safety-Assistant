@@ -3052,11 +3052,12 @@ END $$;`;
     ` : filtered.map((item) => this.renderReconcileItemCard(item, appliedByKey.get(item.key), activeReq)).join('');
 
     const actionableCount = counts.discrepancy + counts.wrong_crew + counts.missing + counts.new_item;
+    const isDraftAudit = activeReq.status !== 'archived' && activeReq.status !== 'submitted' && activeReq.status !== 'reconciled' && !(sub && sub.submitted_at);
 
     return `
       <div style="padding: 14px 18px 28px 18px; display: flex; flex-direction: column; gap: 14px;">
         <!-- Selector & Audit Meta Header -->
-        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; background: rgba(30,41,59,0.75); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px 14px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; background: rgba(30,41,59,0.75); border: 1px solid ${isDraftAudit ? 'rgba(245,158,11,0.5)' : 'var(--border-color)'}; border-radius: 10px; padding: 12px 14px;">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <label style="font-size: 11.5px; font-weight: 700; color: #94a3b8;">AUDITING:</label>
             <select class="sheet-search" style="font-size: 13px; font-weight: 700;" onchange="window.equipmentAuditsEngine.openReview(this.value)">
@@ -3064,18 +3065,25 @@ END $$;`;
             </select>
             <span style="font-size: 12px; color: #cbd5e1;">
               📍 ${this.escapeHtml(activeReq.location || 'No Location')}
-              ${sub?.submitted_at ? ` • Submitted ${this.formatShortDateTime(sub.submitted_at)}` : ' • In Progress Draft'}
+              ${sub?.submitted_at ? ` • Submitted ${this.formatShortDateTime(sub.submitted_at)}` : ` • 📝 In Progress Draft${sub?.draft_saved_at ? ` (saved ${this.formatShortDateTime(sub.draft_saved_at)})` : ''}`}
               ${sub?.submitted_by_device ? ` (${this.escapeHtml(sub.submitted_by_device)})` : ''}
             </span>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             ${activeReq.status !== 'archived' ? `
-              <button class="btn btn-primary admin-only-control" style="background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); border: none; font-weight: 700; font-size: 12px;" onclick="window.equipmentAuditsEngine.completeAndArchiveAudit('${activeReq.id}')">
-                ✅ Complete &amp; Archive Audit
+              <button class="btn btn-primary admin-only-control" style="background: ${isDraftAudit ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)' : 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)'}; border: none; font-weight: 700; font-size: 12px;" title="${isDraftAudit ? 'Draft audit — crew has not submitted yet' : 'Complete review and save to Audit Archive'}" onclick="window.equipmentAuditsEngine.completeAndArchiveAudit('${activeReq.id}')">
+                ${isDraftAudit ? '⚠️ Complete &amp; Archive Draft' : '✅ Complete &amp; Archive Audit'}
               </button>
             ` : `<span style="color:#d8b4fe;font-weight:700;font-size:12px;">🗄️ Archived</span>`}
           </div>
         </div>
+
+        ${isDraftAudit ? `
+          <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(251, 191, 36, 0.45); border-radius: 8px; padding: 10px 14px; font-size: 12.5px; color: #fde68a; display: flex; align-items: center; gap: 10px;">
+            <span style="font-size: 16px;">📝</span>
+            <span><strong>Draft Audit In Progress:</strong> ${this.escapeHtml(activeReq.foreman_name)} has not clicked final Submit yet. You can safely review entries and push Equipment Needs now, but wait to archive until the crew finishes (archiving locks their audit link).</span>
+          </div>
+        ` : ''}
 
         <!-- 5-Bucket Summary & Filters -->
         <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;">
@@ -4183,14 +4191,81 @@ END $$;`;
     await this.recordAppliedAction(key, 'Dismissed / Kept App Value');
   }
 
-  async completeAndArchiveAudit(requestId) {
+  openDraftArchiveWarningModal(requestId) {
     const rec = this._lastReconciliation;
     if (!rec || rec.req.id !== requestId) return;
+    const req = rec.req;
+    const sub = this.submissionsByReqId.get(requestId) || null;
+    const payload = (sub && (sub.submitted_payload || sub.draft_payload)) || {};
+    const itemsByCat = (payload && payload.items) || {};
+    const noneConfirmed = (payload && payload.noneConfirmed) || {};
+    const visibleCats = this.CATEGORIES.filter((c) => !(this.getShopAuditPoolConfig(req) && c.fieldOnly));
+    const untouchedCats = visibleCats.filter((c) => {
+      const list = Array.isArray(itemsByCat[c.key]) ? itemsByCat[c.key] : [];
+      return list.length === 0 && !noneConfirmed[c.key];
+    });
+
+    const existing = document.getElementById('eq-audit-draft-archive-warn-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'eq-audit-draft-archive-warn-modal';
+    // NOTE: Do NOT use .modal-overlay class here (app.css sets pointer-events: none on .modal-overlay)
+    modal.style.cssText = 'position:fixed;inset:0;z-index:16500;background:rgba(2,6,23,0.8);display:flex;align-items:center;justify-content:center;padding:16px;pointer-events:auto;';
+
+    const escReqId = this.escapeJs(requestId);
+    modal.innerHTML = `
+      <div class="modal-box" style="width:100%;max-width:540px;background:#0f172a;border:1.5px solid rgba(245,158,11,0.65);border-radius:14px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.7);pointer-events:auto;">
+        <div style="padding:14px 18px;background:linear-gradient(135deg,#b45309 0%,#d97706 100%);display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <h3 style="margin:0;font-size:15.5px;font-weight:800;color:#ffffff;">⚠️ Audit Is Still a Draft — Not Submitted Yet</h3>
+          <button type="button" style="background:none;border:none;color:#ffffff;font-size:22px;cursor:pointer;line-height:1;" onclick="document.getElementById('eq-audit-draft-archive-warn-modal')?.remove()">&times;</button>
+        </div>
+        <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;font-size:13px;color:#e2e8f0;line-height:1.5;">
+          <p style="margin:0;">
+            <strong>${this.escapeHtml(req.foreman_name)}</strong> (Job <strong>${this.escapeHtml(req.job_number || 'N/A')}</strong>) has <strong>not submitted</strong> this equipment audit yet — it is still an active draft${sub?.draft_saved_at ? ` (last saved ${this.escapeHtml(this.formatShortDateTime(sub.draft_saved_at))})` : ''}.
+          </p>
+          <div style="background:rgba(245,158,11,0.12);border:1px solid rgba(251,191,36,0.45);border-radius:8px;padding:10px 12px;font-size:12.5px;color:#fde68a;">
+            <strong>What happens if you archive now:</strong>
+            <ul style="margin:6px 0 0 0;padding-left:18px;">
+              <li>The crew's audit link will be <strong>immediately locked</strong> so they cannot enter remaining equipment or submit.</li>
+              <li>Currently logged: <strong>${rec.counts.totalReported || 0} item${(rec.counts.totalReported || 0) === 1 ? '' : 's'}</strong>.${untouchedCats.length > 0 ? ` Still untouched (${untouchedCats.length} categories): ${this.escapeHtml(untouchedCats.map((c) => c.label).join(', '))}.` : ''}</li>
+            </ul>
+          </div>
+          <p style="margin:0;font-size:12px;color:#94a3b8;">
+            Tip: Any items or Equipment Needs you already applied are saved without archiving. Only archive a draft early if you are intentionally closing out this audit as-is.
+          </p>
+        </div>
+        <div style="padding:12px 18px;border-top:1px solid var(--border-color);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;background:rgba(15,23,42,0.95);">
+          <button type="button" class="btn btn-primary" style="font-size:12.5px;font-weight:700;padding:7px 14px;" onclick="document.getElementById('eq-audit-draft-archive-warn-modal')?.remove()">
+            Cancel — Keep Draft Open
+          </button>
+          <button type="button" class="btn btn-secondary" style="font-size:12px;font-weight:700;padding:7px 14px;border-color:rgba(245,158,11,0.6);color:#fde68a;background:rgba(180,83,9,0.28);" onclick="document.getElementById('eq-audit-draft-archive-warn-modal')?.remove(); window.equipmentAuditsEngine.completeAndArchiveAudit('${escReqId}', { confirmedDraft: true });">
+            ⚠️ Archive Draft Anyway
+          </button>
+        </div>
+      </div>
+    `;
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.remove();
+    });
+    document.body.appendChild(modal);
+  }
+
+  async completeAndArchiveAudit(requestId, options = {}) {
+    const rec = this._lastReconciliation;
+    if (!rec || rec.req.id !== requestId) return;
+    const sub = this.submissionsByReqId.get(requestId);
+    const isDraft = rec.req.status !== 'submitted' && rec.req.status !== 'reconciled' && rec.req.status !== 'archived' && !(sub && sub.submitted_at);
+    if (isDraft && !options.confirmedDraft) {
+      this.openDraftArchiveWarningModal(requestId);
+      return;
+    }
+
     const auditorNotes = (document.getElementById('eq-audit-auditor-notes')?.value || '').trim();
     const nowIso = new Date().toISOString();
 
     // Ensure any non-dismissed AED battery needs flagged YES are pushed to Equipment Needs before archiving
-    const sub = this.submissionsByReqId.get(requestId);
     const appliedList = Array.isArray(sub?.applied_actions) ? sub.applied_actions : [];
     const appliedByKey = new Map(appliedList.map((a) => [a.key, a]));
     let autoPushedBatteries = 0;

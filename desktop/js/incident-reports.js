@@ -945,7 +945,12 @@ class IncidentReportsEngine {
    * Supports background mode with floating progress pill widget.
    */
   async scanEmails(forceFullRescan = false, options = {}) {
-    if (this.isScanning) {
+    const depth = (options && options._followUpDepth) || 0;
+    const prevNew = (options && options._totalNew) || 0;
+    const prevUpdated = (options && options._totalUpdated) || 0;
+    const isRescanFlow = !!(forceFullRescan || (options && options._isRescanFlow));
+
+    if (this.isScanning && depth === 0) {
       if (!options || !options.silent) {
         if (typeof window.showToast === 'function') {
           window.showToast('Incident reports scan is already running in the background.', 'info');
@@ -958,21 +963,25 @@ class IncidentReportsEngine {
     const scanBtn = document.getElementById('btn-scan-incident-emails');
     if (scanBtn) {
       scanBtn.disabled = true;
-      scanBtn.innerHTML = `<span>⏳</span> Scanning Gmail...`;
+      scanBtn.innerHTML = depth > 0
+        ? `<span>⏳</span> Scanning Batch ${depth + 1}...`
+        : `<span>⏳</span> Scanning Gmail...`;
     }
 
     const widget = document.getElementById('incident-emails-bg-widget');
     if (widget) widget.style.display = 'flex';
 
     this.updateBackgroundWidget({
-      title: '🚨 Scanning Incident Reports',
-      sub: 'Connecting to Gmail (mptablets@mountainpower.com)...',
-      pct: 12,
+      title: depth > 0 ? '🚨 Finishing Incident Reports' : '🚨 Scanning Incident Reports',
+      sub: depth > 0
+        ? `Parsing remaining PDF reports (pass ${depth + 1})...`
+        : 'Connecting to Gmail (mptablets@mountainpower.com)...',
+      pct: depth > 0 ? Math.min(82, 45 + depth * 12) : 12,
       status: 'scanning'
     });
 
     // Dynamic progress ticker while server query executes
-    let progressPct = 12;
+    let progressPct = depth > 0 ? Math.min(82, 45 + depth * 12) : 12;
     const progressTimer = setInterval(() => {
       if (!this.isScanning) {
         clearInterval(progressTimer);
@@ -1002,7 +1011,8 @@ class IncidentReportsEngine {
       const payload = {
         action: 'scanIncidentEmails',
         daysBack: (options && options.daysBack) || 365,
-        rescan: !!forceFullRescan
+        rescan: !!forceFullRescan && depth === 0,
+        allHistory: !!(options && options.allHistory)
       };
 
       let result = null;
@@ -1021,6 +1031,9 @@ class IncidentReportsEngine {
 
       if (result && result.success) {
         const count = result.newCount || 0;
+        const updated = result.updatedCount || 0;
+        const totalNew = prevNew + count;
+        const totalUpdated = prevUpdated + updated;
         const total = result.totalInSheet || 0;
 
         // Immediately update local database with the fresh table from Google Sheets
@@ -1036,9 +1049,28 @@ class IncidentReportsEngine {
           }
         }
 
+        // Auto-continue if backend hit its 20s circuit breaker and made progress (e.g. full rescan / large backfill)
+        const maxFollowUps = isRescanFlow ? 6 : 3;
+        if (result.hasMore && (count > 0 || updated > 0) && depth < maxFollowUps) {
+          this.render();
+          this.isScanning = false;
+          return await this.scanEmails(false, {
+            ...options,
+            _followUpDepth: depth + 1,
+            _totalNew: totalNew,
+            _totalUpdated: totalUpdated,
+            _isRescanFlow: isRescanFlow
+          });
+        }
+
+        const modSuffix = totalUpdated > 0 ? ` • ${totalUpdated} revision${totalUpdated === 1 ? '' : 's'} linked` : '';
+        const moreSuffix = result.hasMore ? ' • Click Scan again for older emails' : '';
+
         this.updateBackgroundWidget({
-          title: count > 0 ? `🚨 ${count} New Incident${count === 1 ? '' : 's'} Logged` : '✅ Incident Reports Up to Date',
-          sub: count > 0 ? `${count} new report${count === 1 ? '' : 's'} logged (${total} total) • Click to view` : `Scan complete. All ${total} incident reports up to date.`,
+          title: totalNew > 0 ? `🚨 ${totalNew} New Incident${totalNew === 1 ? '' : 's'} Logged` : '✅ Incident Reports Up to Date',
+          sub: totalNew > 0
+            ? `${totalNew} new report${totalNew === 1 ? '' : 's'} logged${modSuffix} (${total} total) • Click to view`
+            : `Scan complete. All ${total} incident reports up to date${modSuffix}${moreSuffix}.`,
           pct: 100,
           status: 'completed'
         });
