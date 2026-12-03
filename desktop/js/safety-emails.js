@@ -2785,23 +2785,33 @@ class SafetyEmailsEngine {
   }
 
   /**
-   * Classifies whether a safety log entry is a manual override (Received, Late, or Turned in - No PDF)
+   * Renders a crisp inline orange clock SVG icon for "Stalled In App" compliance badges and buttons.
+   */
+  getOrangeClockSvg(size = 13) {
+    const s = Number(size) || 13;
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="#f97316" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-2px;flex-shrink:0;"><circle cx="12" cy="12" r="9.5" fill="rgba(249,115,22,0.18)"/><polyline points="12 7 12 12 15.5 14"/></svg>`;
+  }
+
+  /**
+   * Classifies whether a safety log entry is a manual override (Received, Late, Stalled In App, or Turned in - No PDF)
    * vs. a real Gmail email/PDF submission.
    */
   classifyManualLog(log) {
     if (!log) {
-      return { isManual: false, isNoPdf: false, isManualLate: false, hasRealPdf: false, cleanNote: '' };
+      return { isManual: false, isNoPdf: false, isManualLate: false, isStalled: false, hasRealPdf: false, cleanNote: '' };
     }
     const idStr = String(log.emailId || '').trim().toUpperCase();
     const srcStr = String(log.source || '').trim().toLowerCase();
     const notesStr = String(log.notes || '').trim();
     const notesUpper = notesStr.toUpperCase();
     const isNoPdf = idStr.startsWith('MANUAL_NOPDF_') || srcStr.includes('no pdf') || notesUpper.includes('[NO_PDF]');
+    const isStalled = idStr.startsWith('MANUAL_STALLED_') || srcStr.includes('stalled') || notesUpper.includes('[STALLED_APP]');
     const isManualLate = idStr.startsWith('MANUAL_LATE_') || notesUpper.includes('[MANUAL_LATE]');
-    const isManual = isNoPdf || isManualLate || idStr.startsWith('MANUAL_') || srcStr.startsWith('manual');
+    const isManual = isNoPdf || isStalled || isManualLate || idStr.startsWith('MANUAL_') || srcStr.startsWith('manual');
     const cleanNote = isManual
       ? notesStr
           .replace(/\[NO_PDF\]/gi, '')
+          .replace(/\[STALLED_APP\]/gi, '')
           .replace(/\[MANUAL_LATE\]/gi, '')
           .replace(/\[MANUAL\]/gi, '')
           .trim()
@@ -2810,6 +2820,7 @@ class SafetyEmailsEngine {
       isManual,
       isNoPdf,
       isManualLate,
+      isStalled,
       hasRealPdf: !isManual,
       cleanNote
     };
@@ -2991,8 +3002,8 @@ class SafetyEmailsEngine {
 
   /**
    * Resolves whether a compliance cell's credit came directly from this job or from a
-   * same-foreman sibling job, and whether a real PDF or manual/No-PDF override backs it.
-   * Returns { isShared, sharedFromJob, isNoPdf, isManual, hasRealPdf, manualNote, log } or null.
+   * same-foreman sibling job, and whether a real PDF or manual/No-PDF/Stalled override backs it.
+   * Returns { isShared, sharedFromJob, isNoPdf, isStalled, isManual, hasRealPdf, manualNote, log } or null.
    */
   getCellCreditSource(jobNum, colHeader, weekStart, foreman = '') {
     if (!this.currentLogs || this.currentLogs.length === 0) {
@@ -3011,6 +3022,7 @@ class SafetyEmailsEngine {
         isShared: Boolean(isShared && sharedFromJob && sharedFromJob !== cleanJob),
         sharedFromJob: (isShared && sharedFromJob && sharedFromJob !== cleanJob) ? sharedFromJob : null,
         isNoPdf: meta.isNoPdf,
+        isStalled: meta.isStalled,
         isManual: meta.isManual,
         hasRealPdf: meta.hasRealPdf,
         manualNote: meta.cleanNote,
@@ -3020,13 +3032,13 @@ class SafetyEmailsEngine {
 
     const pickBest = (candidates) => {
       if (!candidates || candidates.length === 0) return null;
-      const sorted = [...candidates].sort((a, b) => {
-        const ma = this.classifyManualLog(a);
-        const mb = this.classifyManualLog(b);
-        if (ma.hasRealPdf !== mb.hasRealPdf) return mb.hasRealPdf ? 1 : -1;
-        if (ma.isNoPdf !== mb.isNoPdf) return ma.isNoPdf ? 1 : -1;
-        return 0;
-      });
+      const rank = (m) => {
+        if (m.hasRealPdf) return 3;
+        if (!m.isNoPdf && !m.isStalled) return 2;
+        if (m.isNoPdf) return 1;
+        return 0; // isStalled
+      };
+      const sorted = [...candidates].sort((a, b) => rank(this.classifyManualLog(b)) - rank(this.classifyManualLog(a)));
       return sorted[0];
     };
 
@@ -4262,13 +4274,13 @@ class SafetyEmailsEngine {
   /**
    * Evaluates whether targetCrew (directly or via a same-foreman sibling job) has a credited
    * log entry for the given period and reportType, preserving on-time over late and
-   * real PDF submissions over Manual (No PDF) entries.
+   * real PDF submissions over Manual (No PDF / Stalled In App) entries.
    */
   evaluateCrewPeriodCredit(targetCrew, dateStr, reportType, foreman = '') {
     const cleanCrew = String(targetCrew || '').trim();
     const targetDate = this.parseComplianceDate_(dateStr);
     if (!cleanCrew || !targetDate) {
-      return { credited: false, isLate: false, isNoPdf: false, hasRealPdf: false, isDirect: false, sharedFromJob: null };
+      return { credited: false, isLate: false, isNoPdf: false, isStalled: false, hasRealPdf: false, isDirect: false, sharedFromJob: null };
     }
 
     if (!this.currentLogs || this.currentLogs.length === 0) {
@@ -4289,11 +4301,13 @@ class SafetyEmailsEngine {
     let hasSibling = false;
     let hasOnTime = false;
     let hasRealPdf = false;
-    let hasNonNoPdf = false;
+    let hasRegularManual = false;
+    let hasNoPdf = false;
+    let hasStalled = false;
     let sharedFromJob = null;
 
     const isLogLate = (l, lDate, meta) => {
-      if (meta.isManualLate) return true;
+      if (meta.isManualLate || meta.isStalled) return true;
       if (meta.isNoPdf) return false;
       if (isMonthly) return false;
       const recDt = this.parseComplianceDate_(l.dateReceived);
@@ -4346,9 +4360,12 @@ class SafetyEmailsEngine {
       if (!late) hasOnTime = true;
       if (meta.hasRealPdf) {
         hasRealPdf = true;
-        hasNonNoPdf = true;
-      } else if (!meta.isNoPdf) {
-        hasNonNoPdf = true;
+      } else if (meta.isNoPdf) {
+        hasNoPdf = true;
+      } else if (meta.isStalled) {
+        hasStalled = true;
+      } else {
+        hasRegularManual = true;
       }
 
       if (isDirectMatch) {
@@ -4362,11 +4379,13 @@ class SafetyEmailsEngine {
     });
 
     const credited = hasDirect || hasSibling;
-    const isNoPdf = credited && !hasRealPdf && !hasNonNoPdf;
+    const isNoPdf = credited && hasNoPdf && !hasRealPdf && !hasRegularManual;
+    const isStalled = credited && hasStalled && !hasRealPdf && !hasRegularManual && !isNoPdf && !hasOnTime;
     return {
       credited,
       isLate: credited && !isNoPdf && !hasOnTime,
       isNoPdf,
+      isStalled,
       hasRealPdf,
       isDirect: hasDirect,
       sharedFromJob: hasDirect ? null : sharedFromJob
@@ -4407,6 +4426,7 @@ class SafetyEmailsEngine {
         status: evalRes.credited ? 'Credited' : 'Uncredited',
         isLate: evalRes.isLate,
         isNoPdf: evalRes.isNoPdf,
+        isStalled: evalRes.isStalled,
         foreman: foreman,
         onlyUncreditIfChecked: !evalRes.credited && !(forceClearDnwOnTarget && !isSiblingPass),
         respectExcusedCells: isSiblingPass || (!evalRes.isDirect && !(forceClearDnwOnTarget && !isSiblingPass)),
@@ -4415,7 +4435,7 @@ class SafetyEmailsEngine {
     });
   }
 
-  creditComplianceRecordLocally({ crew, originalJob, dateStr, reportType, status, isLate = false, isNoPdf = false, foreman, onlyUncreditIfChecked = false, respectExcusedCells = false, queueSheetMutations = false }) {
+  creditComplianceRecordLocally({ crew, originalJob, dateStr, reportType, status, isLate = false, isNoPdf = false, isStalled = false, foreman, onlyUncreditIfChecked = false, respectExcusedCells = false, queueSheetMutations = false }) {
     if (!window.localDB || !window.localDB.snapshot || !window.localDB.snapshot.tables) return;
     const snap = window.localDB.snapshot;
     const scTable = snap.tables.safety_compliance;
@@ -4476,7 +4496,7 @@ class SafetyEmailsEngine {
           (now.getFullYear() === rowMon.getFullYear() && now.getMonth() > rowMon.getMonth());
         uncreditedMark = monthHasEnded ? '❌' : '⏳';
       }
-      const markValue = isCredited ? (isNoPdf ? '✅*' : (isLate ? '✅L' : '✅')) : uncreditedMark;
+      const markValue = isCredited ? (isNoPdf ? '✅*' : (isStalled ? '⏰' : (isLate ? '✅L' : '✅'))) : uncreditedMark;
 
       let cellKey = '';
       if (typeLower.includes('meeting') || typeLower.includes('weekly')) {
@@ -4497,7 +4517,7 @@ class SafetyEmailsEngine {
           return;
         }
         const currUp = currCell.trim().toUpperCase();
-        const isCurrentlyOverridden = currCell.includes('✅') || currUp === 'DNW' || currUp === '❌W';
+        const isCurrentlyOverridden = currCell.includes('✅') || currCell.includes('⏰') || currUp === 'DNW' || currUp === '❌W';
         if (isCredited || !onlyUncreditIfChecked || isCurrentlyOverridden) {
           if (matchingRow[cellKey] !== markValue) {
             matchingRow[cellKey] = markValue;
@@ -4600,8 +4620,8 @@ class SafetyEmailsEngine {
   /**
    * Unified click handler for Safety Compliance pills (Crew Cards & Table View).
    * - Real PDF-backed ✅ / ✅L cells open the PDF viewer immediately (zero extra clicks).
-   * - Missing (❌), Pending (⏳), Did Not Work (DNW), Turned in No PDF (✅*), and manual ✅ cells
-   *   open the Quick Status Action popover so the user can update or undo in 1 click.
+   * - Missing (❌), Pending (⏳), Did Not Work (DNW), Stalled In App (⏰), Turned in No PDF (✅*),
+   *   and manual ✅ cells open the Quick Status Action popover so the user can update or undo in 1 click.
    */
   handleComplianceCellClick(jobNum, colHeader, weekStart, foreman = '', currentCellVal = '') {
     this.currentLogs = this.extractLogsFromLocalDB();
@@ -4758,13 +4778,18 @@ class SafetyEmailsEngine {
     const upperVal = cleanVal.toUpperCase();
     const isDnw = upperVal === 'DNW' || upperVal === '❌W' || cleanVal.includes('❌W');
     const isNoPdf = cleanVal === '✅*' || cleanVal.includes('*') || Boolean(creditSrc && creditSrc.isNoPdf);
-    const isLate = cleanVal === '✅L' || (cleanVal.startsWith('✅') && cleanVal.includes('L'));
+    const isStalled = cleanVal.includes('⏰') || upperVal.includes('STALLED') || Boolean(creditSrc && creditSrc.isStalled);
+    const isLate = !isStalled && (cleanVal === '✅L' || (cleanVal.startsWith('✅') && cleanVal.includes('L')));
     const isOnTime = cleanVal.startsWith('✅') && !isNoPdf && !isLate;
-    const canRevert = isDnw || isNoPdf || Boolean(creditSrc && creditSrc.isManual) || (cleanVal.startsWith('✅') && !(creditSrc && creditSrc.hasRealPdf));
+    const canRevert = isDnw || isNoPdf || isStalled || Boolean(creditSrc && creditSrc.isManual) || (cleanVal.startsWith('✅') && !(creditSrc && creditSrc.hasRealPdf));
     const existingNote = (creditSrc && creditSrc.manualNote) ? creditSrc.manualNote : '';
+    const orangeClock12 = this.getOrangeClockSvg(12);
+    const orangeClock14 = this.getOrangeClockSvg(14);
 
     let statusPillHtml = `<span style="background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">❌ Missing</span>`;
-    if (isNoPdf) {
+    if (isStalled) {
+      statusPillHtml = `<span style="background: rgba(249, 115, 22, 0.16); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.48); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">${orangeClock12} Stalled In App</span>`;
+    } else if (isNoPdf) {
       statusPillHtml = `<span style="background: rgba(20, 184, 166, 0.18); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.45); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">📄 Turned in (No PDF)</span>`;
     } else if (isLate) {
       statusPillHtml = `<span style="background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">✅L Received (Late)</span>`;
@@ -4826,6 +4851,11 @@ class SafetyEmailsEngine {
             <button type="button" id="btn-comp-action-late" style="text-align: left; padding: 10px 13px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; ${activeRing(isLate, '#f59e0b')}">
               <span style="font-size: 13px; font-weight: 800; color: #fbbf24;">✅L Received (Late)</span>
               <span style="font-size: 11px; color: #cbd5e1;">Marks received late (partial credit on Report Card)${sibList.length > 0 ? ` · also credits ${this.escapeHtml(sibList.join(', '))}` : ''}</span>
+            </button>
+
+            <button type="button" id="btn-comp-action-stalled" style="text-align: left; padding: 10px 13px; border-radius: 8px; border: 1px solid rgba(249, 115, 22, 0.5); background: rgba(249, 115, 22, 0.14); color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; ${activeRing(isStalled, '#f97316')}">
+              <span style="font-size: 13px; font-weight: 800; color: #fb923c; display: inline-flex; align-items: center; gap: 6px;">${orangeClock14} Stalled In App</span>
+              <span style="font-size: 11px; color: #cbd5e1;">Graded the same as Late (partial credit on Report Card); auto-upgrades if PDF arrives${sibList.length > 0 ? ` · also credits ${this.escapeHtml(sibList.join(', '))}` : ''}</span>
             </button>
 
             <button type="button" id="btn-comp-action-nopdf" style="text-align: left; padding: 10px 13px; border-radius: 8px; border: 1px solid rgba(20, 184, 166, 0.5); background: rgba(20, 184, 166, 0.14); color: #f8fafc; cursor: pointer; display: flex; flex-direction: column; gap: 2px; ${activeRing(isNoPdf, '#14b8a6')}">
@@ -4901,6 +4931,7 @@ class SafetyEmailsEngine {
     });
     document.getElementById('btn-comp-action-received')?.addEventListener('click', () => runAction('received'));
     document.getElementById('btn-comp-action-late')?.addEventListener('click', () => runAction('late'));
+    document.getElementById('btn-comp-action-stalled')?.addEventListener('click', () => runAction('stalled'));
     document.getElementById('btn-comp-action-nopdf')?.addEventListener('click', () => runAction('no_pdf'));
     document.getElementById('btn-comp-action-dnw')?.addEventListener('click', () => runAction('dnw'));
     document.getElementById('btn-comp-action-revert')?.addEventListener('click', () => runAction('revert'));
@@ -4924,7 +4955,7 @@ class SafetyEmailsEngine {
 
     // Compute Date Received so both Apps Script isReportLate() and Foreman Report Card grace window match intent
     let receivedDt = new Date(meta.itemDate.getFullYear(), meta.itemDate.getMonth(), meta.itemDate.getDate(), 12, 0, 0);
-    if (mode === 'late') {
+    if (mode === 'late' || mode === 'stalled') {
       if (meta.reportType === 'Monthly Checklist') {
         const afterGrace = new Date(meta.itemDate.getFullYear(), meta.itemDate.getMonth() + 1, 8, 12, 0, 0);
         receivedDt = (now.getTime() > afterGrace.getTime()) ? now : afterGrace;
@@ -4942,6 +4973,10 @@ class SafetyEmailsEngine {
       tagPrefix = '[NO_PDF]';
       subjectLabel = `Turned in (No PDF) — ${meta.label}`;
       sourceLabel = 'Manual (No PDF)';
+    } else if (mode === 'stalled') {
+      tagPrefix = '[STALLED_APP]';
+      subjectLabel = `Stalled In App — ${meta.label}`;
+      sourceLabel = 'Manual (Stalled In App)';
     } else if (mode === 'late') {
       tagPrefix = '[MANUAL_LATE]';
       subjectLabel = `Manual Entry (Late) — ${meta.label}`;
@@ -5125,7 +5160,7 @@ class SafetyEmailsEngine {
   }
 
   /**
-   * Applies a manual Safety Compliance cell status change ('received' | 'late' | 'no_pdf' | 'dnw' | 'revert'),
+   * Applies a manual Safety Compliance cell status change ('received' | 'late' | 'stalled' | 'no_pdf' | 'dnw' | 'revert'),
    * persists to localDB + Google Sheets outbox, propagates to sibling jobs & full month as appropriate,
    * and immediately refreshes Safety Compliance, Tasks, SMS badges, and Foreman Report Cards.
    */
@@ -5142,7 +5177,7 @@ class SafetyEmailsEngine {
     const scope = isMonthly ? 'month' : 'week';
     const { siblingJobs } = this.getSiblingJobsForCrew(cleanJob, weekStart, cleanForeman, scope);
 
-    if (action === 'received' || action === 'late' || action === 'no_pdf') {
+    if (action === 'received' || action === 'late' || action === 'stalled' || action === 'no_pdf') {
       this._upsertManualSafetyLog({
         meta,
         jobNum: cleanJob,
@@ -5269,6 +5304,7 @@ class SafetyEmailsEngine {
     const actionLabels = {
       received: '✅ Received (On Time)',
       late: '✅L Received (Late)',
+      stalled: '⏰ Stalled In App (Graded as Late)',
       no_pdf: '📄 Turned in (No PDF)',
       dnw: '🚫 Did Not Work (DNW)',
       revert: '↩ Reverted to Automatic Status'

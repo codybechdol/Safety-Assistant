@@ -2050,7 +2050,10 @@ class SheetNavigator {
         if (isCompletedJob && meta.actualEndDate && meta.actualEndDate < selectedWeekStartDate) {
           const rStat = String(r['Status'] || '').trim();
           const hasSubmission = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Weekly Meeting', 'Monthly Checklist']
-            .some(col => String(r[col] || '').trim().startsWith('✅'));
+            .some(col => {
+              const cv = String(r[col] || '').trim();
+              return cv.startsWith('✅') || cv.includes('⏰');
+            });
           if (rStat !== 'Resolved' && !hasSubmission) return false;
         }
       }
@@ -2323,6 +2326,11 @@ class SheetNavigator {
       crewHolidayDay = this.getCrewFloatingHolidayDayOff(activeHol.dateKey, jobNum, jtTable);
     }
 
+    const orangeClockSvg = (size = 13) =>
+      (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getOrangeClockSvg === 'function')
+        ? window.safetyComplianceEngine.getOrangeClockSvg(size)
+        : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#f97316" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-2px;flex-shrink:0;"><circle cx="12" cy="12" r="9.5" fill="rgba(249,115,22,0.18)"/><polyline points="12 7 12 12 15.5 14"/></svg>`;
+
     const renderPill = (dayKey, label) => {
       const v = String(crewRow[dayKey] || '').trim();
       let pillClass = 'pill-na';
@@ -2364,6 +2372,19 @@ class SheetNavigator {
             : `${dayKey}: ${isLate ? 'Submitted late' : 'Submitted on time'}${sharedSuffix}${noteSuffix} · ${clickHint}`;
         }
         canClickStatus = true;
+      } else if (v.includes('⏰') || v.toUpperCase().includes('STALLED')) {
+        if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+          creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, dayKey, weekVal, foreman);
+          if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+            sharedFromJob = creditSrc.sharedFromJob;
+          }
+        }
+        const sharedSuffix = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
+        const noteSuffix = (creditSrc && creditSrc.manualNote) ? ` · 📝 ${this.escapeHtml(creditSrc.manualNote)}` : '';
+        pillClass = 'pill-stalled';
+        icon = orangeClockSvg(14);
+        title = `${dayKey}: Stalled In App (Graded as Late)${sharedSuffix}${noteSuffix} · Click to update or undo`;
+        canClickStatus = true;
       } else if (isAssignedHoliday) {
         isHolidayPill = true;
         pillClass = 'pill-holiday';
@@ -2380,12 +2401,12 @@ class SheetNavigator {
         pillClass = 'pill-missing';
         const letter = v.replace('❌', '').trim();
         icon = letter ? `✗<span style="font-size: 8px; font-weight: 800;">${letter}</span>` : '✗';
-        title = `${dayKey}: Missing Report · Click to mark Received, No PDF, or Did Not Work`;
+        title = `${dayKey}: Missing Report · Click to mark Received, Stalled, No PDF, or Did Not Work`;
         canClickStatus = true;
       } else if (v === '⏳' || v.includes('⏳')) {
         pillClass = 'pill-pending';
         icon = '⏳';
-        title = `${dayKey}: Pending / Not yet submitted · Click to mark Received, No PDF, or Did Not Work`;
+        title = `${dayKey}: Pending / Not yet submitted · Click to mark Received, Stalled, No PDF, or Did Not Work`;
         canClickStatus = true;
       } else if (v === 'N/A' || v === 'n/a') {
         pillClass = 'pill-na';
@@ -2393,7 +2414,7 @@ class SheetNavigator {
       }
 
       // Highlight day pill with amber quality indicator if cited on a JHA Quality Fail
-      const isQualityFailDay = Boolean(hasJhaFail && jhaFail.affectedDayKeys && jhaFail.affectedDayKeys.has(dayKey) && (v.startsWith('✅') || v.startsWith('⏳')));
+      const isQualityFailDay = Boolean(hasJhaFail && jhaFail.affectedDayKeys && jhaFail.affectedDayKeys.has(dayKey) && (v.startsWith('✅') || v.includes('⏰') || v.startsWith('⏳')));
       if (isQualityFailDay) {
         title += ` · ⚠️ JHA Quality Fail: ${this.escapeHtml(jhaFail.qualityComments)}`;
       }
@@ -2411,8 +2432,10 @@ class SheetNavigator {
 
     const renderMeetingPill = (colKey, titleLabel) => {
       const v = String(crewRow[colKey] || '').trim();
+      const isStalledVal = v.includes('⏰') || v.toUpperCase().includes('STALLED');
       let badgeStyle = 'background: rgba(100, 116, 139, 0.15); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.3);';
       let icon = '—';
+      let statusText = '—';
       let canClickStatus = false;
       let actionHint = '';
 
@@ -2431,7 +2454,7 @@ class SheetNavigator {
         } else if (checklists.length > 0 && checklists[0]._sharedFromJob && checklists[0]._sharedFromJob !== jobNum) {
           sharedFromJob = checklists[0]._sharedFromJob;
         }
-      } else if ((v === '✅' || v === '✅L' || v === '✅*' || v.startsWith('✅')) && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+      } else if ((v === '✅' || v === '✅L' || v === '✅*' || v.startsWith('✅') || isStalledVal) && window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
         creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobNum, colKey, weekVal, foreman);
         if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
           sharedFromJob = creditSrc.sharedFromJob;
@@ -2445,6 +2468,7 @@ class SheetNavigator {
         if (isNoPdf) {
           badgeStyle = 'background: rgba(20, 184, 166, 0.16); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.48); cursor: pointer;';
           icon = sharedFromJob ? `📄 No PDF (via ${this.escapeHtml(sharedFromJob)})` : '📄 No PDF';
+          statusText = icon;
           actionHint = ' · Turned in without PDF (100% On-Time) · Click to update or undo';
         } else {
           badgeStyle = isLate
@@ -2457,27 +2481,39 @@ class SheetNavigator {
           } else {
             icon = isLate ? '✅L Late' : '✅ Received';
           }
+          statusText = icon;
           actionHint = hasRealPdf ? ' · Click to view PDF' : ' · Manually marked received · Click to update or undo';
         }
+        canClickStatus = true;
+      } else if (isStalledVal) {
+        badgeStyle = 'background: rgba(249, 115, 22, 0.16); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.48); cursor: pointer;';
+        const stalledLabel = sharedFromJob ? `Stalled (via ${this.escapeHtml(sharedFromJob)})` : 'Stalled';
+        icon = `${orangeClockSvg(12)} ${stalledLabel}`;
+        statusText = `⏰ ${stalledLabel}`;
+        actionHint = ' · Stalled In App (Graded as Late) · Click to update or undo';
         canClickStatus = true;
       } else if (v.toUpperCase() === 'DNW' || v.toUpperCase() === '❌W' || v.includes('❌W')) {
         badgeStyle = 'background: rgba(100, 116, 139, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); cursor: pointer;';
         icon = '🚫 DNW';
+        statusText = icon;
         actionHint = ' · Did Not Work (Excused) · Click to change or undo';
         canClickStatus = true;
       } else if (v === '❌' || v.startsWith('❌')) {
         badgeStyle = 'background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); cursor: pointer;';
         icon = '❌ Missing';
-        actionHint = ' · Click to mark Received, No PDF, or Did Not Work';
+        statusText = icon;
+        actionHint = ' · Click to mark Received, Stalled, No PDF, or Did Not Work';
         canClickStatus = true;
       } else if (v === '⏳' || v.includes('⏳')) {
         badgeStyle = 'background: rgba(245, 158, 11, 0.15); color: #facc15; border: 1px solid rgba(245, 158, 11, 0.4); cursor: pointer;';
         icon = '⏳ Pending';
-        actionHint = ' · Click to mark Received, No PDF, or Did Not Work';
+        statusText = icon;
+        actionHint = ' · Click to mark Received, Stalled, No PDF, or Did Not Work';
         canClickStatus = true;
       } else if (v === 'N/A' || v === 'n/a') {
         badgeStyle = 'background: rgba(100, 116, 139, 0.1); color: #64748b; border: 1px solid rgba(100, 116, 139, 0.2);';
         icon = 'N/A (Skipped)';
+        statusText = icon;
       }
 
       const sharedTooltipSuffix = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
@@ -2485,10 +2521,10 @@ class SheetNavigator {
 
       return `
         <div style="flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; gap: 4px; ${badgeStyle}"
-             title="${titleLabel}: ${icon}${sharedTooltipSuffix}${noteTooltipSuffix}${actionHint}"
+             title="${titleLabel}: ${statusText}${sharedTooltipSuffix}${noteTooltipSuffix}${actionHint}"
              ${canClickStatus ? `onclick="if(window.safetyComplianceEngine){window.safetyComplianceEngine.handleComplianceCellClick('${this.escapeJs(jobNum)}', '${this.escapeJs(colKey)}', '${this.escapeJs(weekVal)}', '${this.escapeJs(foreman)}', '${this.escapeJs(v)}');}"` : ''}>
           <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${titleLabel}</span>
-          <span style="font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px;">${icon}</span>
+          <span style="font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;">${icon}</span>
         </div>
       `;
     };
@@ -15891,6 +15927,21 @@ class SheetNavigator {
               const clickHint = hasRealPdf ? 'Click to view PDF document' : 'Manually marked received · Click to update or undo';
               customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; cursor: pointer;" title="${isLate ? 'Completed Late (Received after deadline)' : 'Submitted on time'}${countLabel ? ` · ${countLabel.trim()} checklists turned in` : ''}${sharedHint}${noteHint} · ${clickHint}" ${cellClickAttr}>✅${isLate ? '<span style="font-size: 9.5px; font-weight: 800; color: #f59e0b;">L</span>' : ''}${countLabel ? `<span style="font-size: 11px; font-weight: 700; color: #34d399; margin-left: 2px;">${this.escapeHtml(countLabel)}</span>` : ''}</span>`;
             }
+          } else if (vStr.includes('⏰') || vStr.toUpperCase().includes('STALLED')) {
+            let sharedFromJob = null;
+            let creditSrc = null;
+            if (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getCellCreditSource === 'function') {
+              creditSrc = window.safetyComplianceEngine.getCellCreditSource(jobVal, h, weekVal, foremanVal);
+              if (creditSrc && creditSrc.isShared && creditSrc.sharedFromJob) {
+                sharedFromJob = creditSrc.sharedFromJob;
+              }
+            }
+            const sharedHint = sharedFromJob ? ` · 🔗 Credited via sibling job ${this.escapeHtml(sharedFromJob)} (same crew)` : '';
+            const noteHint = (creditSrc && creditSrc.manualNote) ? ` · 📝 ${this.escapeHtml(creditSrc.manualNote)}` : '';
+            const clockSvg = (window.safetyComplianceEngine && typeof window.safetyComplianceEngine.getOrangeClockSvg === 'function')
+              ? window.safetyComplianceEngine.getOrangeClockSvg(12)
+              : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#f97316" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-2px;flex-shrink:0;"><circle cx="12" cy="12" r="9.5" fill="rgba(249,115,22,0.18)"/><polyline points="12 7 12 12 15.5 14"/></svg>';
+            customCellHtml = `<span class="badge" style="background: rgba(249, 115, 22, 0.16); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.48); font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;" title="Stalled In App (Graded as Late)${sharedHint}${noteHint} · Click to update or undo" ${cellClickAttr}>${clockSvg} Stalled</span>`;
           } else if (isAssignedHoliday) {
             const holName = (activeHol && activeHol.name) || vStr.replace(/^🏖️\s*/, '').trim() || "Veteran's Day";
             customCellHtml = `<span class="badge" style="background: rgba(59, 130, 246, 0.18); color: #93c5fd; border: 1px solid rgba(99, 102, 241, 0.45); font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;" ${activeHol ? `onclick="window.sheetNavigator.openFloatingHolidayModal('${this.escapeJs(activeHol.dateKey)}', '${this.escapeJs(jobVal)}');"` : ''} title="🏖️ Holiday: ${this.escapeHtml(holName)} (Assigned Day Off for this crew)">🏖️ ${this.escapeHtml(holName)}</span>`;
@@ -15900,9 +15951,9 @@ class SheetNavigator {
             const letter = vStr.replace('❌', '').trim();
             const badgeColor = letter === 'A' ? '#38bdf8' : (letter === 'W' ? '#fbbf24' : (letter === 'D' ? '#ef4444' : '#c084fc'));
             const desc = letter === 'A' ? 'App / Outbox Stuck' : (letter === 'W' ? 'Weather / Excused' : (letter === 'D' ? 'Did Not Do' : (letter === 'F' ? 'Forgot to Send' : 'Missing Report')));
-            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; ${isComplianceItemCol ? 'cursor: pointer;' : ''}" title="${desc}${isComplianceItemCol ? ' · Click to mark Received, No PDF, or Did Not Work' : ''}" ${cellClickAttr}>❌${letter ? `<span style="font-size: 9.5px; font-weight: 800; color: ${badgeColor};">${letter}</span>` : ''}</span>`;
+            customCellHtml = `<span style="font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; ${isComplianceItemCol ? 'cursor: pointer;' : ''}" title="${desc}${isComplianceItemCol ? ' · Click to mark Received, Stalled, No PDF, or Did Not Work' : ''}" ${cellClickAttr}>❌${letter ? `<span style="font-size: 9.5px; font-weight: 800; color: ${badgeColor};">${letter}</span>` : ''}</span>`;
           } else if (vStr === '⏳' || vStr.includes('⏳')) {
-            customCellHtml = `<span style="font-size: 14px; ${isComplianceItemCol ? 'cursor: pointer;' : ''}" title="Pending / Not yet submitted${isComplianceItemCol ? ' · Click to mark Received, No PDF, or Did Not Work' : ''}" ${cellClickAttr}>⏳</span>`;
+            customCellHtml = `<span style="font-size: 14px; ${isComplianceItemCol ? 'cursor: pointer;' : ''}" title="Pending / Not yet submitted${isComplianceItemCol ? ' · Click to mark Received, Stalled, No PDF, or Did Not Work' : ''}" ${cellClickAttr}>⏳</span>`;
           } else if (vStr === 'N/A' || vStr === 'n/a') {
             customCellHtml = `<span style="color: #64748b; font-size: 11px; font-weight: 600;" title="Not Applicable / Scheduled Off">N/A</span>`;
           } else if (hLower === 'status') {

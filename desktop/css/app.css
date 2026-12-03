@@ -4012,6 +4012,18 @@ body.view-only-mode .card-drop-zone {
   border-color: #2dd4bf;
 }
 
+.comp-day-pill.pill-stalled {
+  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(249, 115, 22, 0.5);
+  color: #fb923c;
+  cursor: pointer;
+}
+
+.comp-day-pill.pill-stalled:hover {
+  background: rgba(249, 115, 22, 0.26);
+  border-color: #f97316;
+}
+
 .comp-day-pill.pill-dnw {
   background: rgba(100, 116, 139, 0.14);
   border-color: rgba(148, 163, 184, 0.35);
