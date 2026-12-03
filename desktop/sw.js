@@ -3,7 +3,7 @@
  * Provides offline caching, network-first strategy, and background sync support.
  */
 
-const CACHE_NAME = 'safety-assistant-v174';
+const CACHE_NAME = 'safety-assistant-v176';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

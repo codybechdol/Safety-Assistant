@@ -171,10 +171,14 @@
     draft: createEmptyDraft(),
     localUpdatedAt: 0,
     cloudSavedAt: null,
+    lastSyncedServerAt: null,
     hasUnsyncedChanges: false,
     pendingSubmit: null,
     isSavingCloud: false,
+    isPollingCloud: false,
+    needsAnotherSync: false,
     autoSaveTimer: null,
+    livePollTimer: null,
     toastTimer: null,
     lastKeptSpecs: {}
   };
@@ -182,36 +186,246 @@
   function createEmptyDraft() {
     const items = {};
     const noneConfirmed = {};
+    const noneConfirmedUpdatedAt = {};
     CATEGORIES.forEach((c) => {
       items[c.key] = [];
       noneConfirmed[c.key] = false;
+      noneConfirmedUpdatedAt[c.key] = 0;
     });
     return {
-      version: 1,
+      version: 2,
       items,
       noneConfirmed,
+      noneConfirmedUpdatedAt,
+      deletedIds: {},
       submittedByName: '',
       updatedAt: null
     };
   }
 
-  function normalizeDraft(raw) {
+  function normalizeDraft(raw, fallbackTs = 0) {
     const base = createEmptyDraft();
     if (!raw || typeof raw !== 'object') return base;
+    const parsedRawTs = raw.updatedAt ? Date.parse(raw.updatedAt) : 0;
+    const defaultTs = Number(fallbackTs) || (isNaN(parsedRawTs) ? 0 : parsedRawTs) || 1;
+
+    if (raw.deletedIds && typeof raw.deletedIds === 'object') {
+      Object.entries(raw.deletedIds).forEach(([id, ts]) => {
+        const n = Number(ts);
+        if (id && n > 0) base.deletedIds[id] = n;
+      });
+    }
+
     CATEGORIES.forEach((c) => {
       if (raw.items && Array.isArray(raw.items[c.key])) {
-        base.items[c.key] = raw.items[c.key].map((entry) => ({
-          id: entry.id || generateLocalId(),
-          ...entry
-        }));
+        base.items[c.key] = raw.items[c.key].map((entry, idx) => {
+          const id = entry.id || generateLocalId();
+          const upd = Number(entry.updatedAt) || defaultTs;
+          const crt = Number(entry.createdAt) || Math.max(1, upd - idx);
+          return {
+            ...entry,
+            id,
+            createdAt: crt,
+            updatedAt: upd
+          };
+        });
       }
       if (raw.noneConfirmed && raw.noneConfirmed[c.key] === true) {
         base.noneConfirmed[c.key] = true;
+      }
+      const nTs = raw.noneConfirmedUpdatedAt && Number(raw.noneConfirmedUpdatedAt[c.key]);
+      if (nTs > 0) {
+        base.noneConfirmedUpdatedAt[c.key] = nTs;
+      } else if (base.noneConfirmed[c.key]) {
+        base.noneConfirmedUpdatedAt[c.key] = defaultTs;
       }
     });
     if (raw.submittedByName) base.submittedByName = String(raw.submittedByName);
     if (raw.updatedAt) base.updatedAt = raw.updatedAt;
     return base;
+  }
+
+  /**
+   * Deterministic item-level merge between local and remote drafts so multiple
+   * crew members can edit simultaneously (or reconnect after working offline)
+   * without overwriting each other's items.
+   */
+  function mergeDrafts(localRaw, remoteRaw, localFallbackMs = 0, remoteFallbackMs = 0) {
+    const local = normalizeDraft(localRaw, localFallbackMs);
+    const remote = normalizeDraft(remoteRaw, remoteFallbackMs);
+    const merged = createEmptyDraft();
+
+    // 1. Merge deletion tombstones (keep latest deletion timestamp per item ID)
+    const deletedIds = { ...local.deletedIds };
+    Object.entries(remote.deletedIds).forEach(([id, ts]) => {
+      if (!deletedIds[id] || ts > deletedIds[id]) deletedIds[id] = ts;
+    });
+    merged.deletedIds = deletedIds;
+
+    let remoteAddedCount = 0;
+    let remoteUpdatedCount = 0;
+    let remoteRemovedCount = 0;
+    let renumberedCount = 0;
+    let noneChanged = false;
+    let localHasUniqueChanges = false;
+    let editingItemWasDeleted = false;
+
+    const itemSignature = (it) => {
+      const clone = { ...it };
+      delete clone.updatedAt;
+      delete clone.createdAt;
+      return JSON.stringify(clone);
+    };
+
+    // 2. Merge each category at the individual item level by unique item ID
+    CATEGORIES.forEach((c) => {
+      const catKey = c.key;
+      const localMap = new Map();
+      const remoteMap = new Map();
+      (local.items[catKey] || []).forEach((it) => localMap.set(it.id, it));
+      (remote.items[catKey] || []).forEach((it) => remoteMap.set(it.id, it));
+
+      const allIds = new Set([...remoteMap.keys(), ...localMap.keys()]);
+      const kept = [];
+
+      allIds.forEach((id) => {
+        const lItem = localMap.get(id) || null;
+        const rItem = remoteMap.get(id) || null;
+        const delTs = Number(deletedIds[id] || 0);
+
+        let winner = null;
+        let winnerSource = '';
+
+        if (lItem && rItem) {
+          const lUpd = Number(lItem.updatedAt || 0);
+          const rUpd = Number(rItem.updatedAt || 0);
+          if (rUpd > lUpd) {
+            winner = { ...rItem };
+            winnerSource = 'remote';
+            if (itemSignature(rItem) !== itemSignature(lItem)) remoteUpdatedCount++;
+          } else {
+            winner = { ...lItem };
+            winnerSource = 'local';
+            if (lUpd > rUpd || itemSignature(lItem) !== itemSignature(rItem)) localHasUniqueChanges = true;
+          }
+        } else if (lItem) {
+          winner = { ...lItem };
+          winnerSource = 'local';
+          if (!(delTs > 0 && delTs >= Number(lItem.updatedAt || 0))) {
+            localHasUniqueChanges = true;
+          }
+        } else if (rItem) {
+          winner = { ...rItem };
+          winnerSource = 'remote';
+        }
+
+        if (!winner) return;
+
+        // Honor deletion tombstones when deletion is newer than or equal to item's last edit
+        if (delTs > 0 && delTs >= Number(winner.updatedAt || 0)) {
+          if (lItem && (!local.deletedIds[id] || deletedIds[id] > local.deletedIds[id])) {
+            remoteRemovedCount++;
+            if (state.editingId && state.editingId === id) editingItemWasDeleted = true;
+          }
+          if (rItem && !remote.deletedIds[id]) {
+            localHasUniqueChanges = true;
+          }
+          return;
+        }
+
+        if (winnerSource === 'remote' && !lItem) {
+          remoteAddedCount++;
+        }
+        kept.push(winner);
+      });
+
+      // 3. Auto-renumber colliding unnumbered NA# items created simultaneously on different devices
+      const naItems = kept
+        .filter((it) => extractUnnumberedNAIndex(it.itemNum) !== null)
+        .sort((a, b) => {
+          const ta = Number(a.createdAt || a.updatedAt || 0);
+          const tb = Number(b.createdAt || b.updatedAt || 0);
+          if (ta !== tb) return ta - tb;
+          return String(a.id).localeCompare(String(b.id));
+        });
+
+      const usedNa = new Set();
+      naItems.forEach((it) => {
+        const idx = extractUnnumberedNAIndex(it.itemNum);
+        if (idx === null) return;
+        if (usedNa.has(idx)) {
+          let next = 1;
+          while (usedNa.has(next)) next++;
+          it.itemNum = `NA${next}`;
+          it.updatedAt = Math.max(Number(it.updatedAt || 0), Date.now());
+          usedNa.add(next);
+          renumberedCount++;
+          localHasUniqueChanges = true;
+        } else {
+          usedNa.add(idx);
+        }
+      });
+
+      // Sort newest-created items first (matches unshift display order)
+      kept.sort((a, b) => {
+        const ta = Number(a.createdAt || a.updatedAt || 0);
+        const tb = Number(b.createdAt || b.updatedAt || 0);
+        if (tb !== ta) return tb - ta;
+        return String(a.id).localeCompare(String(b.id));
+      });
+
+      merged.items[catKey] = kept;
+
+      // 4. Merge "None on Crew" toggle cleanly
+      const lNoneTs = Number(local.noneConfirmedUpdatedAt[catKey] || 0);
+      const rNoneTs = Number(remote.noneConfirmedUpdatedAt[catKey] || 0);
+      if (kept.length > 0) {
+        merged.noneConfirmed[catKey] = false;
+        merged.noneConfirmedUpdatedAt[catKey] = Math.max(lNoneTs, rNoneTs);
+      } else if (rNoneTs > lNoneTs) {
+        merged.noneConfirmed[catKey] = Boolean(remote.noneConfirmed[catKey]);
+        merged.noneConfirmedUpdatedAt[catKey] = rNoneTs;
+        if (merged.noneConfirmed[catKey] !== Boolean(local.noneConfirmed[catKey])) noneChanged = true;
+      } else if (lNoneTs > rNoneTs) {
+        merged.noneConfirmed[catKey] = Boolean(local.noneConfirmed[catKey]);
+        merged.noneConfirmedUpdatedAt[catKey] = lNoneTs;
+        if (merged.noneConfirmed[catKey] !== Boolean(remote.noneConfirmed[catKey])) localHasUniqueChanges = true;
+      } else {
+        const combined = Boolean(local.noneConfirmed[catKey] || remote.noneConfirmed[catKey]);
+        merged.noneConfirmed[catKey] = combined;
+        merged.noneConfirmedUpdatedAt[catKey] = Math.max(lNoneTs, rNoneTs);
+        if (combined !== Boolean(local.noneConfirmed[catKey])) noneChanged = true;
+        if (combined !== Boolean(remote.noneConfirmed[catKey])) localHasUniqueChanges = true;
+      }
+    });
+
+    // Check if local had tombstones remote didn't know about
+    Object.entries(local.deletedIds).forEach(([id, ts]) => {
+      if (!remote.deletedIds[id] || ts > remote.deletedIds[id]) {
+        localHasUniqueChanges = true;
+      }
+    });
+
+    merged.submittedByName = local.submittedByName || remote.submittedByName || '';
+    const maxIsoMs = Math.max(
+      local.updatedAt ? (Date.parse(local.updatedAt) || 0) : 0,
+      remote.updatedAt ? (Date.parse(remote.updatedAt) || 0) : 0,
+      Date.now()
+    );
+    merged.updatedAt = new Date(maxIsoMs).toISOString();
+
+    const hasRemoteChanges = (remoteAddedCount + remoteUpdatedCount + remoteRemovedCount + renumberedCount) > 0 || noneChanged;
+    return {
+      draft: merged,
+      remoteAddedCount,
+      remoteUpdatedCount,
+      remoteRemovedCount,
+      renumberedCount,
+      noneChanged,
+      editingItemWasDeleted,
+      hasRemoteChanges,
+      needsCloudPush: localHasUniqueChanges || renumberedCount > 0
+    };
   }
 
   function generateLocalId() {
@@ -468,10 +682,10 @@
   }
 
   const STANDARD_AUDIT_INSTRUCTIONS = [
+    'Team / multi-device use: Multiple crew members can open this same link at the same time — entries merge automatically every few seconds (and merge cleanly when offline devices return to service).',
     'Unnumbered equipment (grounds, hot sticks, blankets, etc.): Type NA in the item # box — the form auto-numbers NA1, NA2... and Safety will assign an NA-### ID.',
     'Missing test/cal date: Tap "None (No Sticker)" so Safety knows it needs a changeout.',
-    'Offline use: Open this link once while you have cell service or Wi-Fi before heading out of reception.',
-    'Browser & device: Use regular Safari or Chrome (not Private/Incognito mode) and stay on the same phone/iPad until synced.',
+    'Offline use: Open this link once in regular Safari or Chrome (not Private/Incognito mode) while you have cell service or Wi-Fi before heading out of reception. Stay in the same browser on your device until back in service so offline entries sync.',
     'Confirm upload: Submitting offline queues your audit — once back in service, check for the green ✅ "Equipment Audit Submitted" screen (reopen this link if you closed the browser).'
   ];
 
@@ -597,8 +811,176 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Cloud Sync (Auto-Save Draft & Submit)
+  // Cloud Sync (Collaborative Item-Level Pull-Merge-Push + Live Polling)
   // ---------------------------------------------------------------------------
+  function updateNoneCheckboxUIOnly() {
+    const catKey = state.activeCategory;
+    const noneCheckbox = document.getElementById('cat-none-checkbox');
+    const noneWrap = document.getElementById('none-toggle-wrap');
+    if (!noneCheckbox || !noneWrap) return;
+    const items = state.draft.items[catKey] || [];
+    const isNone = Boolean(state.draft.noneConfirmed[catKey]) && items.length === 0;
+    noneCheckbox.checked = isNone;
+    noneCheckbox.disabled = items.length > 0;
+    noneWrap.classList.toggle('checked', isNone);
+    noneWrap.style.opacity = items.length > 0 ? '0.5' : '1';
+  }
+
+  function refreshUiAfterRemoteMerge(mergeResult) {
+    if (!mergeResult) return;
+
+    // If the specific item currently being edited in the form was deleted by a teammate, exit edit mode cleanly
+    if (mergeResult.editingItemWasDeleted) {
+      state.editingId = null;
+      renderActiveCategory();
+      showToast('An item you were editing was removed by another crew member.', 'warning');
+      return;
+    }
+
+    // Non-disruptive refresh: update tabs, logged list, "None" checkbox, and counter WITHOUT touching active form inputs!
+    renderCategoryTabs();
+    renderItemsList();
+    updateNoneCheckboxUIOnly();
+    updateTotalCounter();
+    updateSyncUI();
+
+    // If a teammate added a custom employee name on Gloves/Sleeves, append it to the dropdown without resetting selection
+    const empSelect = document.getElementById('f-employee');
+    if (empSelect && (state.activeCategory === 'gloves' || state.activeCategory === 'sleeves')) {
+      const existingOpts = new Set(Array.from(empSelect.options).map((o) => String(o.value || '').toLowerCase()));
+      const otherOpt = empSelect.querySelector('option[value="__other__"]');
+      getCrewEmployees().forEach((empName) => {
+        if (!existingOpts.has(empName.toLowerCase())) {
+          const opt = document.createElement('option');
+          opt.value = empName;
+          opt.textContent = empName;
+          if (otherOpt) empSelect.insertBefore(opt, otherOpt);
+          else empSelect.appendChild(opt);
+          existingOpts.add(empName.toLowerCase());
+        }
+      });
+    }
+
+    // If the Review & Submit modal is currently open, refresh its summary counts live
+    const reviewModal = document.getElementById('review-modal');
+    if (reviewModal && !reviewModal.classList.contains('hidden')) {
+      renderReviewModalContents();
+    }
+  }
+
+  function formatRemoteSyncToast(mergeResult) {
+    if (!mergeResult || !mergeResult.hasRemoteChanges) return '';
+    const parts = [];
+    if (mergeResult.remoteAddedCount > 0) {
+      parts.push(`+${mergeResult.remoteAddedCount} item${mergeResult.remoteAddedCount === 1 ? '' : 's'}`);
+    }
+    if (mergeResult.remoteUpdatedCount > 0) {
+      parts.push(`${mergeResult.remoteUpdatedCount} updated`);
+    }
+    if (mergeResult.remoteRemovedCount > 0) {
+      parts.push(`${mergeResult.remoteRemovedCount} removed`);
+    }
+    if (mergeResult.renumberedCount > 0) {
+      parts.push(`${mergeResult.renumberedCount} NA# renumbered`);
+    }
+    if (parts.length === 0 && mergeResult.noneChanged) {
+      return '🔄 Synced updates from another crew member';
+    }
+    return parts.length > 0 ? `🔄 Synced from crew: ${parts.join(', ')}` : '';
+  }
+
+  async function pullAndMergeFromCloud({ showSyncToast = true, forceMerge = false } = {}) {
+    if (state.isDemo || state.locked || !navigator.onLine || state.isPollingCloud || state.isSavingCloud) {
+      return { ok: false, skipped: true };
+    }
+
+    state.isPollingCloud = true;
+    try {
+      const serverRes = await callRpc('get_audit_by_token', { p_token: state.token });
+      if (!serverRes || !serverRes.ok) return { ok: false };
+
+      state.request = serverRes.request || state.request;
+      state.submission = serverRes.submission || state.submission;
+
+      if (serverRes.expired) {
+        state.expired = true;
+        state.locked = true;
+        saveLocalCache();
+        showStateScreen('⏳', 'Audit Link Expired', 'This equipment audit link has expired. Please contact Safety if you need it extended.');
+        return { ok: true, expired: true };
+      }
+
+      if (serverRes.locked) {
+        state.locked = true;
+        state.hasUnsyncedChanges = false;
+        state.pendingSubmit = null;
+        saveLocalCache();
+        showSubmittedScreen(
+          serverRes.submission?.submitted_at,
+          serverRes.submission?.submitted_by_name,
+          serverRes.submission?.submitted_payload || serverRes.submission?.draft_payload || state.draft
+        );
+        if (showSyncToast) showToast('✅ Another crew member submitted this audit!', 'success');
+        return { ok: true, locked: true };
+      }
+
+      const sub = serverRes.submission || null;
+      const serverSavedAt = (sub && sub.draft_saved_at) || null;
+      const serverPayload = (sub && sub.draft_payload && Object.keys(sub.draft_payload).length > 0)
+        ? sub.draft_payload
+        : null;
+
+      if (!forceMerge && serverSavedAt && state.lastSyncedServerAt && serverSavedAt === state.lastSyncedServerAt) {
+        return { ok: true, unchanged: true };
+      }
+
+      if (serverPayload) {
+        const serverSavedMs = serverSavedAt ? new Date(serverSavedAt).getTime() : 0;
+        const mergeRes = mergeDrafts(state.draft, serverPayload, state.localUpdatedAt, serverSavedMs);
+        state.lastSyncedServerAt = serverSavedAt;
+        if (serverSavedAt) state.cloudSavedAt = serverSavedAt;
+
+        if (mergeRes.hasRemoteChanges) {
+          state.draft = mergeRes.draft;
+          saveLocalCache();
+          refreshUiAfterRemoteMerge(mergeRes);
+          if (showSyncToast) {
+            const msg = formatRemoteSyncToast(mergeRes);
+            if (msg) showToast(msg, 'success');
+          }
+        } else {
+          updateSyncUI();
+        }
+
+        // If our local device had changes or renumbered an NA#, push the combined merged draft back up
+        if (mergeRes.needsCloudPush && !state.isSavingCloud) {
+          state.hasUnsyncedChanges = true;
+          clearTimeout(state.autoSaveTimer);
+          state.autoSaveTimer = setTimeout(() => {
+            syncDraftToCloud(false);
+          }, 500);
+        }
+        return { ok: true, mergeRes };
+      }
+
+      return { ok: true, unchanged: true };
+    } catch (err) {
+      console.warn('Background crew sync check skipped:', err);
+      return { ok: false, error: err };
+    } finally {
+      state.isPollingCloud = false;
+    }
+  }
+
+  function startLiveSyncPolling() {
+    if (state.isDemo || state.livePollTimer) return;
+    state.livePollTimer = setInterval(() => {
+      if (!document.hidden && navigator.onLine && !state.locked && !state.isDemo && !state.isSavingCloud) {
+        pullAndMergeFromCloud({ showSyncToast: true });
+      }
+    }, 12000);
+  }
+
   function markDraftModified() {
     state.localUpdatedAt = Date.now();
     state.draft.updatedAt = new Date(state.localUpdatedAt).toISOString();
@@ -611,7 +993,7 @@
       clearTimeout(state.autoSaveTimer);
       state.autoSaveTimer = setTimeout(() => {
         syncDraftToCloud(false);
-      }, 2500);
+      }, 2000);
     }
   }
 
@@ -628,11 +1010,60 @@
       if (showFeedback) showToast('Offline — draft safely saved on this device', 'warning');
       return false;
     }
-    if (state.isSavingCloud) return false;
+    if (state.isSavingCloud) {
+      state.needsAnotherSync = true;
+      return false;
+    }
 
     state.isSavingCloud = true;
+    state.needsAnotherSync = false;
     updateSyncUI();
     try {
+      // Step 1: Pull latest cloud draft first and merge at item level so teammates' entries are never overwritten
+      let remoteSyncNotice = '';
+      try {
+        const latestRes = await callRpc('get_audit_by_token', { p_token: state.token });
+        if (latestRes && latestRes.ok) {
+          if (latestRes.expired) {
+            state.expired = true;
+            state.locked = true;
+            saveLocalCache();
+            showStateScreen('⏳', 'Audit Link Expired', 'This equipment audit link has expired. Please contact Safety if you need it extended.');
+            return false;
+          }
+          if (latestRes.locked) {
+            state.locked = true;
+            state.hasUnsyncedChanges = false;
+            state.pendingSubmit = null;
+            saveLocalCache();
+            showSubmittedScreen(
+              latestRes.submission?.submitted_at,
+              latestRes.submission?.submitted_by_name,
+              latestRes.submission?.submitted_payload || latestRes.submission?.draft_payload || state.draft
+            );
+            showToast('✅ This audit was already submitted by another crew member.', 'success');
+            return false;
+          }
+          const sub = latestRes.submission || null;
+          const serverPayload = (sub && sub.draft_payload && Object.keys(sub.draft_payload).length > 0)
+            ? sub.draft_payload
+            : null;
+          if (serverPayload) {
+            const serverSavedMs = sub.draft_saved_at ? new Date(sub.draft_saved_at).getTime() : 0;
+            const mergeRes = mergeDrafts(state.draft, serverPayload, state.localUpdatedAt, serverSavedMs);
+            state.draft = mergeRes.draft;
+            if (mergeRes.hasRemoteChanges) {
+              saveLocalCache();
+              refreshUiAfterRemoteMerge(mergeRes);
+              remoteSyncNotice = formatRemoteSyncToast(mergeRes);
+            }
+          }
+        }
+      } catch (pullErr) {
+        console.warn('Pre-save pull check skipped (proceeding with save):', pullErr);
+      }
+
+      // Step 2: Push merged draft to cloud
       const res = await callRpc('save_audit_draft', {
         p_token: state.token,
         p_payload: state.draft,
@@ -640,10 +1071,16 @@
         p_device: getDeviceLabel()
       });
       if (res && res.ok) {
-        state.cloudSavedAt = res.saved_at || new Date().toISOString();
+        const savedAt = res.saved_at || new Date().toISOString();
+        state.cloudSavedAt = savedAt;
+        state.lastSyncedServerAt = savedAt;
         state.hasUnsyncedChanges = false;
         saveLocalCache();
-        if (showFeedback) showToast('Draft saved! You can return to this link anytime.', 'success');
+        if (showFeedback) {
+          showToast(remoteSyncNotice || 'Draft saved & synced! Crew members on this link stay in sync.', 'success');
+        } else if (remoteSyncNotice) {
+          showToast(remoteSyncNotice, 'success');
+        }
         return true;
       } else {
         if (res && res.locked) {
@@ -661,12 +1098,41 @@
     } finally {
       state.isSavingCloud = false;
       updateSyncUI();
+      if (state.needsAnotherSync && navigator.onLine && !state.locked) {
+        state.needsAnotherSync = false;
+        setTimeout(() => { syncDraftToCloud(false); }, 350);
+      }
     }
   }
 
   async function flushPendingSubmitIfOnline() {
     if (!state.pendingSubmit || !navigator.onLine || state.isDemo) return;
     try {
+      // Pull and merge any items entered by teammates before finalizing queued offline submission
+      try {
+        const latestRes = await callRpc('get_audit_by_token', { p_token: state.token });
+        if (latestRes && latestRes.ok) {
+          if (latestRes.locked) {
+            state.pendingSubmit = null;
+            state.locked = true;
+            state.hasUnsyncedChanges = false;
+            saveLocalCache();
+            showSubmittedScreen(
+              latestRes.submission?.submitted_at,
+              latestRes.submission?.submitted_by_name,
+              latestRes.submission?.submitted_payload || latestRes.submission?.draft_payload || state.draft
+            );
+            return;
+          }
+          const sub = latestRes.submission || null;
+          if (sub && sub.draft_payload && Object.keys(sub.draft_payload).length > 0) {
+            const serverSavedMs = sub.draft_saved_at ? new Date(sub.draft_saved_at).getTime() : 0;
+            state.draft = mergeDrafts(state.draft, sub.draft_payload, state.localUpdatedAt, serverSavedMs).draft;
+            saveLocalCache();
+          }
+        }
+      } catch { /* proceed with local queued payload */ }
+
       const res = await callRpc('submit_audit', {
         p_token: state.token,
         p_payload: state.draft,
@@ -2221,14 +2687,27 @@
     hideValidationMsg();
 
     const list = state.draft.items[catKey];
+    const nowMs = Date.now();
+    if (!state.draft.deletedIds) state.draft.deletedIds = {};
+    if (!state.draft.noneConfirmedUpdatedAt) state.draft.noneConfirmedUpdatedAt = {};
+
     if (state.editingId) {
       const idx = list.findIndex((i) => i.id === state.editingId);
+      const prev = idx !== -1 ? list[idx] : null;
+      entry.createdAt = (prev && prev.createdAt) || nowMs;
+      entry.updatedAt = nowMs;
+      delete state.draft.deletedIds[entry.id];
       if (idx !== -1) list[idx] = entry;
+      else list.unshift(entry);
       state.editingId = null;
       showToast(autoNumberedFrom ? `Auto-numbered as ${entry.itemNum} & updated` : `Updated ${entry.itemNum}`, 'success');
     } else {
+      entry.createdAt = nowMs;
+      entry.updatedAt = nowMs;
+      delete state.draft.deletedIds[entry.id];
       list.unshift(entry);
       state.draft.noneConfirmed[catKey] = false;
+      state.draft.noneConfirmedUpdatedAt[catKey] = nowMs;
       showToast(autoNumberedFrom ? `Auto-numbered as ${entry.itemNum} & added` : `Added ${entry.itemNum}`, 'success');
     }
 
@@ -2238,6 +2717,8 @@
     if (keepSpecs) {
       nextPrefill = { ...entry };
       delete nextPrefill.id;
+      delete nextPrefill.createdAt;
+      delete nextPrefill.updatedAt;
       nextPrefill.itemNum = '';
       if (nextPrefill.serialNum) nextPrefill.serialNum = '';
       if (nextPrefill.needsBattery !== undefined) nextPrefill.needsBattery = '';
@@ -2417,6 +2898,8 @@
         const target = items.find((i) => i.id === id);
         if (!target) return;
         if (!window.confirm(`Remove ${cat.shortLabel} #${target.itemNum}?`)) return;
+        if (!state.draft.deletedIds) state.draft.deletedIds = {};
+        state.draft.deletedIds[id] = Date.now();
         state.draft.items[catKey] = items.filter((i) => i.id !== id);
         if (state.editingId === id) state.editingId = null;
         markDraftModified();
@@ -2442,12 +2925,12 @@
     });
   }
 
-  function openReviewModal() {
-    const modal = document.getElementById('review-modal');
+  function renderReviewModalContents() {
     const body = document.getElementById('review-modal-body');
     const confirmBtn = document.getElementById('btn-confirm-submit');
-    if (!modal || !body) return;
+    if (!body) return;
 
+    const existingTypedName = document.getElementById('f-submitted-by')?.value;
     const visibleCats = getVisibleCategories();
     const total = visibleCats.reduce((sum, c) => sum + ((state.draft.items[c.key] || []).length), 0);
     const uncheckedEmpty = visibleCats.filter((c) =>
@@ -2469,7 +2952,9 @@
     }).join('');
 
     const isShop = isShopStatusAudit();
-    const defaultSubmitter = state.draft.submittedByName || (isShop ? '' : (state.request?.foreman_name || ''));
+    const defaultSubmitter = existingTypedName !== undefined
+      ? existingTypedName
+      : (state.draft.submittedByName || (isShop ? '' : (state.request?.foreman_name || '')));
 
     body.innerHTML = `
       <p style="margin:0 0 10px 0;color:#475569;font-size:14.5px;">
@@ -2516,8 +3001,20 @@
         document.getElementById('item-entry-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     }
+  }
 
+  async function openReviewModal() {
+    const modal = document.getElementById('review-modal');
+    if (!modal) return;
+    // Render immediately so it feels instant, then silently pull any teammate entries while online
+    renderReviewModalContents();
     modal.classList.remove('hidden');
+    if (!state.isDemo && navigator.onLine && !state.locked) {
+      const pullRes = await pullAndMergeFromCloud({ showSyncToast: true, forceMerge: true });
+      if (pullRes && (pullRes.locked || pullRes.expired)) {
+        closeReviewModal();
+      }
+    }
   }
 
   function closeReviewModal() {
@@ -2552,9 +3049,47 @@
     }
 
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Submitting...';
+    submitBtn.textContent = 'Syncing & Submitting...';
 
     try {
+      // Pull & merge one final time right before submitting so no teammate's last-second items are lost
+      try {
+        const latestRes = await callRpc('get_audit_by_token', { p_token: state.token });
+        if (latestRes && latestRes.ok) {
+          if (latestRes.locked) {
+            state.locked = true;
+            state.hasUnsyncedChanges = false;
+            state.pendingSubmit = null;
+            saveLocalCache();
+            closeReviewModal();
+            showSubmittedScreen(
+              latestRes.submission?.submitted_at,
+              latestRes.submission?.submitted_by_name,
+              latestRes.submission?.submitted_payload || latestRes.submission?.draft_payload || state.draft
+            );
+            return;
+          }
+          const sub = latestRes.submission || null;
+          if (sub && sub.draft_payload && Object.keys(sub.draft_payload).length > 0) {
+            const serverSavedMs = sub.draft_saved_at ? new Date(sub.draft_saved_at).getTime() : 0;
+            const mergeRes = mergeDrafts(state.draft, sub.draft_payload, state.localUpdatedAt, serverSavedMs);
+            state.draft = mergeRes.draft;
+            state.draft.submittedByName = submittedBy;
+            saveLocalCache();
+          }
+        }
+      } catch (preSubErr) {
+        console.warn('Pre-submit pull skipped:', preSubErr);
+      }
+
+      // Re-check required AED battery answers in case a teammate added an incomplete AED
+      const postMergeIncompleteAeds = getIncompleteAedEntries();
+      if (postMergeIncompleteAeds.length > 0) {
+        renderReviewModalContents();
+        showToast('Another crew member logged an AED missing "Need Battery? (YES / NO)" — please complete it first.', 'error');
+        return;
+      }
+
       const res = await callRpc('submit_audit', {
         p_token: state.token,
         p_payload: state.draft,
@@ -2622,6 +3157,7 @@
     populateHeader();
     renderActiveCategory();
     updateSyncUI();
+    startLiveSyncPolling();
   }
 
   function wireGlobalEvents() {
@@ -2646,6 +3182,8 @@
         return;
       }
       state.draft.noneConfirmed[catKey] = e.target.checked;
+      if (!state.draft.noneConfirmedUpdatedAt) state.draft.noneConfirmedUpdatedAt = {};
+      state.draft.noneConfirmedUpdatedAt[catKey] = Date.now();
       markDraftModified();
       renderActiveCategory();
     });
@@ -2663,14 +3201,26 @@
       if (e.target && e.target.id === 'review-modal') closeReviewModal();
     });
 
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && navigator.onLine && !state.locked && !state.isDemo) {
+        if (state.hasUnsyncedChanges) {
+          syncDraftToCloud(false);
+        } else {
+          pullAndMergeFromCloud({ showSyncToast: true });
+        }
+      }
+    });
+
     window.addEventListener('online', () => {
       updateSyncUI();
       if (state.pendingSubmit) {
         flushPendingSubmitIfOnline();
       } else if (state.hasUnsyncedChanges && !state.locked) {
         syncDraftToCloud(false).then((ok) => {
-          if (ok) showToast('Back online — saved draft synced!', 'success');
+          if (ok) showToast('Back online — saved draft merged & synced!', 'success');
         });
+      } else if (!state.locked && !state.isDemo) {
+        pullAndMergeFromCloud({ showSyncToast: true });
       }
     });
 
@@ -2793,31 +3343,36 @@
       return;
     }
 
-    // Merge server draft vs local offline draft (keep whichever is newer!)
+    // Item-level merge between server draft and local offline draft so no device ever clobbers another
     const serverDraftRaw = state.submission?.draft_payload || null;
+    const hasServerDraft = Boolean(serverDraftRaw && Object.keys(serverDraftRaw).length > 0);
+    const hasLocalDraft = Boolean(draftEnvelope && draftEnvelope.draft);
     const serverSavedMs = state.submission?.draft_saved_at ? new Date(state.submission.draft_saved_at).getTime() : 0;
     const localSavedMs = (draftEnvelope && draftEnvelope.localUpdatedAt) ? Number(draftEnvelope.localUpdatedAt) : 0;
+    state.lastSyncedServerAt = state.submission?.draft_saved_at || null;
 
-    if (draftEnvelope && draftEnvelope.draft && localSavedMs > serverSavedMs) {
-      state.draft = normalizeDraft(draftEnvelope.draft);
-      state.localUpdatedAt = localSavedMs;
-      state.hasUnsyncedChanges = true;
-      state.pendingSubmit = draftEnvelope.pendingSubmit || null;
+    if (hasLocalDraft && hasServerDraft) {
+      const mergeRes = mergeDrafts(draftEnvelope.draft, serverDraftRaw, localSavedMs, serverSavedMs);
+      state.draft = mergeRes.draft;
+      state.localUpdatedAt = Math.max(localSavedMs, serverSavedMs, Date.now());
       state.cloudSavedAt = state.submission?.draft_saved_at || null;
-    } else if (serverDraftRaw && Object.keys(serverDraftRaw).length > 0) {
-      state.draft = normalizeDraft(serverDraftRaw);
+      state.pendingSubmit = draftEnvelope.pendingSubmit || null;
+      state.hasUnsyncedChanges = Boolean(draftEnvelope.hasUnsyncedChanges || mergeRes.needsCloudPush);
+    } else if (hasServerDraft) {
+      state.draft = normalizeDraft(serverDraftRaw, serverSavedMs);
       state.localUpdatedAt = serverSavedMs || Date.now();
       state.cloudSavedAt = state.submission?.draft_saved_at || null;
       state.hasUnsyncedChanges = false;
-    } else if (draftEnvelope && draftEnvelope.draft) {
-      state.draft = normalizeDraft(draftEnvelope.draft);
+    } else if (hasLocalDraft) {
+      state.draft = normalizeDraft(draftEnvelope.draft, localSavedMs);
       state.localUpdatedAt = localSavedMs || Date.now();
-      state.hasUnsyncedChanges = Boolean(draftEnvelope.hasUnsyncedChanges);
+      state.hasUnsyncedChanges = Boolean(draftEnvelope.hasUnsyncedChanges || getTotalItemCount(state.draft) > 0);
       state.pendingSubmit = draftEnvelope.pendingSubmit || null;
     }
 
     saveLocalCache();
     openAuditWorkspace();
+    startLiveSyncPolling();
 
     if (state.pendingSubmit && navigator.onLine) {
       flushPendingSubmitIfOnline();

@@ -668,16 +668,90 @@ Please let me know so we can get this updated. Thanks!`;
   }
 
   /**
+   * Normalizes and formats a US/standard phone number string.
+   */
+  parsePhoneEntry(raw) {
+    const str = String(raw || '').trim();
+    if (!str) return { clean: '', display: '' };
+    let digits = str.replace(/[^0-9]/g, '');
+    if (digits.length === 10) {
+      return {
+        clean: '1' + digits,
+        display: `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`
+      };
+    }
+    if (digits.length === 11 && digits.startsWith('1')) {
+      return {
+        clean: digits,
+        display: `(${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`
+      };
+    }
+    if (digits.length >= 7) {
+      return { clean: digits, display: str };
+    }
+    return { clean: '', display: str };
+  }
+
+  parsePhoneList(raw) {
+    const tokens = String(raw || '').split(/[,;\n\r]+/).map(s => s.trim()).filter(Boolean);
+    const seen = new Set();
+    const valid = [];
+    const invalid = [];
+    tokens.forEach(tok => {
+      const parsed = this.parsePhoneEntry(tok);
+      if (parsed.clean) {
+        if (!seen.has(parsed.clean)) {
+          seen.add(parsed.clean);
+          valid.push(parsed);
+        }
+      } else {
+        invalid.push(tok);
+      }
+    });
+    return { valid, invalid };
+  }
+
+  getActiveEmployeesWithPhones() {
+    const snap = this.db ? this.db.getSnapshot() : null;
+    if (!snap || !snap.tables || !snap.tables.employees) return [];
+    const empRows = snap.tables.employees.rows || [];
+    const seen = new Set();
+    const out = [];
+    empRows.forEach(r => {
+      const st = String(r['Status'] || '').trim().toLowerCase();
+      const loc = String(r['Location'] || '').trim().toLowerCase();
+      if (st.includes('previous') || st.includes('terminated') || st.includes('inactive') || loc.includes('previous employee')) return;
+      const name = String(r['Name'] || r['Employee Name'] || r['Employee'] || '').trim();
+      const rawPhone = String(r['Phone Number'] || r['Phone'] || '').trim();
+      if (!name || !rawPhone) return;
+      const parsed = this.parsePhoneEntry(rawPhone);
+      if (!parsed.clean) return;
+      const key = name.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        name,
+        phone: parsed.display,
+        clean: parsed.clean,
+        jobNumber: String(r['Job Number'] || r['Job #'] || '').trim(),
+        classification: String(r['Classification'] || r['Job Title'] || r['Role'] || '').trim()
+      });
+    });
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
+  }
+
+  /**
    * Opens the SMS modal to send a personalized Foreman Equipment Inventory Audit link
    */
-  openEquipmentAuditSms(req, auditUrl, onSentCallback = null) {
+  openEquipmentAuditSms(req, auditUrl, onSentCallback = null, onSavePhonesCallback = null) {
     const modal = document.getElementById('sms-notification-modal');
     const body = document.getElementById('sms-notification-modal-body');
     const titleEl = document.getElementById('sms-notification-modal-title');
     if (!modal || !body || !req) return;
 
     if (titleEl) {
-      titleEl.innerHTML = '<span style="font-size: 18px;">📋</span> <span style="font-weight: 700;">Send Equipment Audit Link via SMS</span>';
+      titleEl.innerHTML = '<span style="font-size: 18px;">📋</span> <span style="font-weight: 700;">Confirm &amp; Send Equipment Audit SMS</span>';
     }
     const modalHeader = modal.querySelector('.modal-header');
     if (modalHeader) {
@@ -691,12 +765,60 @@ Please let me know so we can get this updated. Thanks!`;
 
     const foreman = req.foreman_name || 'Foreman';
     const firstName = String(foreman).trim().split(' ')[0] || 'there';
-    const phone = req.foreman_phone || this.getEmployeePhone(foreman);
-    let cleanPhone = String(phone || '').replace(/[^0-9]/g, '');
-    if (cleanPhone.length === 10) cleanPhone = '1' + cleanPhone;
+    const allContacts = this.getActiveEmployeesWithPhones();
+    const normName = (s) => String(s || '').toLowerCase().replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+    const contactByNorm = new Map();
+    const contactByCleanPhone = new Map();
+    allContacts.forEach(c => {
+      const nn = normName(c.name);
+      if (nn && !contactByNorm.has(nn)) contactByNorm.set(nn, c);
+      if (c.clean && !contactByCleanPhone.has(c.clean)) contactByCleanPhone.set(c.clean, c);
+    });
+
+    const crewContacts = [];
+    const seenCrew = new Set();
+    const pushCrewContact = (nm) => {
+      const nn = normName(nm);
+      if (!nn || seenCrew.has(nn)) return;
+      seenCrew.add(nn);
+      const match = contactByNorm.get(nn);
+      if (match) crewContacts.push(match);
+    };
+    pushCrewContact(foreman);
+    if (Array.isArray(req.crew_employees)) {
+      req.crew_employees.forEach(nm => pushCrewContact(nm));
+    }
+
+    const savedPhones = this.parsePhoneList(req.foreman_phone || '').valid;
+    const recipients = [];
+    if (savedPhones.length > 0) {
+      savedPhones.forEach((p, idx) => {
+        const matched = contactByCleanPhone.get(p.clean);
+        recipients.push({
+          name: matched ? matched.name : (idx === 0 ? foreman : 'Saved'),
+          phone: p.display,
+          clean: p.clean,
+          sent: false
+        });
+      });
+    } else {
+      const fallbackPhone = this.getEmployeePhone(foreman);
+      const parsedFallback = this.parsePhoneEntry(fallbackPhone);
+      if (parsedFallback.clean) {
+        recipients.push({
+          name: foreman,
+          phone: parsedFallback.display,
+          clean: parsedFallback.clean,
+          sent: false
+        });
+      }
+    }
+
+    const primaryPhone = recipients[0] ? recipients[0].phone : '';
+    const primaryClean = recipients[0] ? recipients[0].clean : '';
 
     const dueStr = req.expires_at ? new Date(req.expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-    const defaultMsg = `Hi ${firstName}, please complete your Crew Equipment Inventory Audit for Job ${req.job_number || 'your crew'} using your personal link:\n\n${auditUrl}\n\nNo app download or login needed — open this link once in regular Safari or Chrome (not Private mode) while you have cell service or Wi-Fi; after that it saves automatically and works offline. If you submit offline, reopen the link once back in service to confirm the green submitted screen.${dueStr ? ` Please submit by ${dueStr}.` : ''} Thanks!`;
+    const defaultMsg = `Hi ${firstName}, please complete your Crew Equipment Inventory Audit for Job ${req.job_number || 'your crew'} using this link:\n\n${auditUrl}\n\nNo app download or login needed — multiple crew members can open this same link at the same time and entries merge automatically. Open once in regular Safari or Chrome (not Private mode) while in service; after that it saves automatically and works offline.${dueStr ? ` Please submit by ${dueStr}.` : ''} Thanks!`;
 
     this.currentContext = {
       type: 'equipment_audit',
@@ -707,14 +829,213 @@ Please let me know so we can get this updated. Thanks!`;
       location: req.location || '',
       campaignName: req.campaign_name || 'Crew Equipment Inventory Audit',
       auditUrl,
-      phone,
-      cleanPhone,
+      phone: primaryPhone,
+      cleanPhone: primaryClean,
+      recipients,
+      crewContacts,
+      allContacts,
+      savePhonesToRequest: savedPhones.length === 0,
+      hasMarkedSent: false,
       defaultMsg,
-      onSentCallback
+      editedMsg: defaultMsg,
+      onSentCallback,
+      onSavePhonesCallback
     };
 
     this.renderModalUI(body);
     modal.classList.add('active');
+  }
+
+  _syncAuditSmsDraftMessage() {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit') return;
+    const textarea = document.getElementById('dt-sms-message-text');
+    if (textarea) ctx.editedMsg = textarea.value;
+    const saveChk = document.getElementById('dt-sms-save-phones-chk');
+    if (saveChk) ctx.savePhonesToRequest = saveChk.checked;
+  }
+
+  _refreshAuditSmsPrimaryFields() {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit') return;
+    const validRecs = (ctx.recipients || []).filter(r => r.clean);
+    ctx.phone = validRecs.map(r => r.phone).join(', ');
+    ctx.cleanPhone = validRecs[0] ? validRecs[0].clean : '';
+  }
+
+  updateAuditSmsRecipientPhone(idx, rawVal) {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit' || !ctx.recipients || !ctx.recipients[idx]) return;
+    const parsed = this.parsePhoneEntry(rawVal);
+    ctx.recipients[idx].phone = String(rawVal || '').trim();
+    ctx.recipients[idx].clean = parsed.clean;
+    ctx.savePhonesToRequest = true;
+    const chk = document.getElementById('dt-sms-save-phones-chk');
+    if (chk) chk.checked = true;
+    this._refreshAuditSmsPrimaryFields();
+  }
+
+  removeAuditSmsRecipient(idx) {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit' || !ctx.recipients) return;
+    this._syncAuditSmsDraftMessage();
+    ctx.recipients.splice(idx, 1);
+    ctx.savePhonesToRequest = true;
+    this._refreshAuditSmsPrimaryFields();
+    const body = document.getElementById('sms-notification-modal-body');
+    if (body) this.renderModalUI(body);
+  }
+
+  addAuditSmsContact(phone, name) {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit') return;
+    this._syncAuditSmsDraftMessage();
+    const parsed = this.parsePhoneEntry(phone);
+    if (!parsed.clean) return;
+    if (!ctx.recipients.some(r => r.clean === parsed.clean)) {
+      ctx.recipients.push({
+        name: name || 'Added',
+        phone: parsed.display,
+        clean: parsed.clean,
+        sent: false
+      });
+    }
+    this._refreshAuditSmsPrimaryFields();
+    const body = document.getElementById('sms-notification-modal-body');
+    if (body) this.renderModalUI(body);
+  }
+
+  addAuditSmsFromPicker(selectEl) {
+    if (!selectEl || !selectEl.value) return;
+    const opt = selectEl.options[selectEl.selectedIndex];
+    const name = opt ? (opt.getAttribute('data-name') || 'Employee') : 'Employee';
+    this.addAuditSmsContact(selectEl.value, name);
+  }
+
+  addAuditSmsCustom() {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit') return;
+    const phoneInput = document.getElementById('dt-sms-add-phone-input');
+    const nameInput = document.getElementById('dt-sms-add-name-input');
+    if (!phoneInput) return;
+    this._syncAuditSmsDraftMessage();
+    const raw = String(phoneInput.value || '').trim();
+    const label = nameInput ? String(nameInput.value || '').trim() : '';
+    if (!raw) return;
+    const { valid, invalid } = this.parsePhoneList(raw);
+    if (invalid.length > 0 && valid.length === 0) {
+      if (typeof window.showToast === 'function') window.showToast(`⚠️ Enter a valid 10-digit phone number (${invalid.join(', ')})`, 'error');
+      else alert(`Please enter a valid 10-digit phone number.`);
+      return;
+    }
+    valid.forEach(p => {
+      if (!ctx.recipients.some(r => r.clean === p.clean)) {
+        ctx.recipients.push({
+          name: label || 'Added',
+          phone: p.display,
+          clean: p.clean,
+          sent: false
+        });
+      }
+    });
+    this._refreshAuditSmsPrimaryFields();
+    const body = document.getElementById('sms-notification-modal-body');
+    if (body) this.renderModalUI(body);
+  }
+
+  _collectAuditSmsRecipientsAndFlushInput() {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit') return [];
+    this._syncAuditSmsDraftMessage();
+
+    // Pick up any phone typed into the Add input even if user clicked Launch directly
+    const pendingPhoneEl = document.getElementById('dt-sms-add-phone-input');
+    const pendingNameEl = document.getElementById('dt-sms-add-name-input');
+    if (pendingPhoneEl && String(pendingPhoneEl.value || '').trim()) {
+      const { valid } = this.parsePhoneList(pendingPhoneEl.value);
+      const label = pendingNameEl ? String(pendingNameEl.value || '').trim() : '';
+      valid.forEach(p => {
+        if (!ctx.recipients.some(r => r.clean === p.clean)) {
+          ctx.recipients.push({
+            name: label || 'Added',
+            phone: p.display,
+            clean: p.clean,
+            sent: false
+          });
+        }
+      });
+      pendingPhoneEl.value = '';
+      if (pendingNameEl) pendingNameEl.value = '';
+    }
+
+    // Re-normalize any edited recipient phone fields
+    const validRecs = [];
+    const seen = new Set();
+    (ctx.recipients || []).forEach(r => {
+      const parsed = this.parsePhoneEntry(r.phone);
+      if (parsed.clean && !seen.has(parsed.clean)) {
+        seen.add(parsed.clean);
+        r.phone = parsed.display;
+        r.clean = parsed.clean;
+        validRecs.push(r);
+      }
+    });
+    this._refreshAuditSmsPrimaryFields();
+    return validRecs;
+  }
+
+  async _persistAuditSmsPhonesIfRequested() {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit') return;
+    this._syncAuditSmsDraftMessage();
+    if (!ctx.savePhonesToRequest || typeof ctx.onSavePhonesCallback !== 'function') return;
+    const validRecs = (ctx.recipients || []).filter(r => r.clean);
+    const savedStr = validRecs.map(r => this.parsePhoneEntry(r.phone).display || r.phone).filter(Boolean).join(', ');
+    try {
+      await ctx.onSavePhonesCallback(savedStr);
+    } catch (err) {
+      console.warn('Could not persist audit SMS phone(s):', err);
+    }
+  }
+
+  async launchAuditSmsSingleRecipient(idx) {
+    const ctx = this.currentContext;
+    if (!ctx || ctx.type !== 'equipment_audit' || !ctx.recipients || !ctx.recipients[idx]) return;
+    this._syncAuditSmsDraftMessage();
+    const rec = ctx.recipients[idx];
+    const parsed = this.parsePhoneEntry(rec.phone);
+    if (!parsed.clean) {
+      if (typeof window.showToast === 'function') window.showToast('⚠️ Enter a valid 10-digit phone number first.', 'error');
+      return;
+    }
+    rec.phone = parsed.display;
+    rec.clean = parsed.clean;
+
+    const msg = ctx.editedMsg || ctx.defaultMsg;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(msg).catch(() => {});
+    }
+    window.location.href = `sms:${rec.clean}?body=${encodeURIComponent(msg)}`;
+    rec.sent = true;
+
+    await this._persistAuditSmsPhonesIfRequested();
+    if (!ctx.hasMarkedSent && typeof ctx.onSentCallback === 'function') {
+      ctx.hasMarkedSent = true;
+      try { await ctx.onSentCallback(); } catch (err) { console.warn('onSentCallback warning:', err); }
+    }
+
+    const body = document.getElementById('sms-notification-modal-body');
+    if (body) this.renderModalUI(body);
+
+    const remaining = ctx.recipients.filter(r => r.clean && !r.sent).length;
+    if (typeof window.showToast === 'function') {
+      window.showToast(
+        remaining > 0
+          ? `📲 Opened SMS for ${rec.name} (${rec.phone}) — ${remaining} recipient${remaining === 1 ? '' : 's'} left.`
+          : `✅ Opened SMS for all ${ctx.recipients.filter(r => r.clean).length} recipient(s)!`,
+        'success'
+      );
+    }
   }
 
   /**
@@ -1008,40 +1329,108 @@ Please let me know so we can get this updated. Thanks!`;
     }
 
     if (ctx.type === 'equipment_audit') {
+      const recipients = Array.isArray(ctx.recipients) ? ctx.recipients : [];
+      const activeCleanSet = new Set(recipients.map(r => r.clean).filter(Boolean));
+      const availableCrewChips = (ctx.crewContacts || []).filter(c => c.clean && !activeCleanSet.has(c.clean));
+      const availableAllContacts = (ctx.allContacts || []).filter(c => c.clean && !activeCleanSet.has(c.clean));
+      const validRecCount = recipients.filter(r => r.clean).length;
+
       const html = `
-        <div style="background-color: var(--bg-primary); border: 1px solid rgba(59, 130, 246, 0.4); border-radius: 8px; padding: 14px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-          <div>
-            <div style="font-size: 16px; font-weight: 800; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-              <span>👷</span> ${this.escapeHtml(ctx.foreman)}
-            </div>
-            <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 2px;">
-              <strong>Job ${this.escapeHtml(ctx.jobNum || 'N/A')}</strong>${ctx.location ? ` · 📍 ${this.escapeHtml(ctx.location)}` : ''}
-            </div>
-            <div style="font-size: 11.5px; color: #93c5fd; margin-top: 3px; word-break: break-all;">
-              🔗 ${this.escapeHtml(ctx.auditUrl)}
-            </div>
+        <div style="background-color: var(--bg-primary); border: 1px solid rgba(59, 130, 246, 0.4); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;">
+          <div style="font-size: 15.5px; font-weight: 800; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+            <span>👷</span> ${this.escapeHtml(ctx.foreman)}
+            <span style="font-size: 12px; font-weight: 600; color: var(--text-secondary);">· Job ${this.escapeHtml(ctx.jobNum || 'N/A')}${ctx.location ? ` · 📍 ${this.escapeHtml(ctx.location)}` : ''}</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            ${ctx.phone ? `
-              <div style="font-size: 14px; font-weight: 700; color: #60a5fa; background: rgba(59, 130, 246, 0.15); padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(59, 130, 246, 0.3);">
-                📞 ${this.escapeHtml(ctx.phone)}
-              </div>
-            ` : `
-              <div style="display: flex; align-items: center; gap: 6px;">
-                <span style="font-size: 11.5px; color: #f87171;">No phone on file:</span>
-                <input type="tel" class="sheet-search" style="width: 140px; font-size: 12px; padding: 4px 8px;" placeholder="(406) 555-1234" oninput="window.smsDialogEngine.setManualPhone(this.value)">
-              </div>
-            `}
+          <div style="font-size: 11.5px; color: #93c5fd; margin-top: 4px; word-break: break-all;">
+            🔗 ${this.escapeHtml(ctx.auditUrl)}
           </div>
         </div>
 
-        <div style="margin-bottom: 14px;">
-          <label style="display: block; font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 6px;">💬 Text Message to Foreman (Editable)</label>
-          <textarea id="dt-sms-message-text" rows="7" style="width: 100%; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); padding: 10px; font-family: sans-serif; font-size: 13px; line-height: 1.45; resize: vertical;">${this.escapeHtml(ctx.defaultMsg)}</textarea>
+        <div style="background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
+            <label style="font-size: 12px; font-weight: 800; color: var(--text-primary);">📱 SMS Recipients (${recipients.length})</label>
+            <span style="font-size: 11px; color: var(--text-muted);">Confirm, edit inline, or add extra phone numbers</span>
+          </div>
+
+          ${recipients.length === 0 ? `
+            <div style="padding: 9px 11px; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px dashed rgba(251, 191, 36, 0.5); color: #fde68a; font-size: 12px; margin-bottom: 8px;">
+              ⚠️ No phone number on file for ${this.escapeHtml(ctx.foreman)}. Add one or more phone numbers below.
+            </div>
+          ` : `
+            <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;">
+              ${recipients.map((rec, idx) => `
+                <div style="display: flex; align-items: center; gap: 6px; background: var(--bg-primary); border: 1px solid ${rec.sent ? 'rgba(16, 185, 129, 0.55)' : (rec.clean ? 'rgba(59, 130, 246, 0.35)' : 'rgba(248, 113, 113, 0.65)')}; border-radius: 7px; padding: 5px 8px;">
+                  <span style="font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(59, 130, 246, 0.16); color: #93c5fd; white-space: nowrap; flex-shrink: 0;">
+                    ${this.escapeHtml(rec.name || 'Recipient')}
+                  </span>
+                  <input type="tel" class="sheet-search" value="${this.escapeHtml(rec.phone)}"
+                         placeholder="(406) 555-1234"
+                         style="flex: 1; min-width: 120px; font-size: 12.5px; padding: 4px 8px;"
+                         oninput="window.smsDialogEngine.updateAuditSmsRecipientPhone(${idx}, this.value)">
+                  <button type="button" class="btn btn-secondary"
+                          style="padding: 4px 9px; font-size: 11px; font-weight: 700; flex-shrink: 0; ${rec.sent ? 'background: rgba(16,185,129,0.18); border-color: rgba(52,211,153,0.5); color: #6ee7b7;' : 'background: rgba(245,158,11,0.16); border-color: rgba(251,191,36,0.45); color: #fde68a;'}"
+                          title="Launch SMS app directly to ${this.escapeHtml(rec.name || rec.phone)}"
+                          onclick="window.smsDialogEngine.launchAuditSmsSingleRecipient(${idx})">
+                    ${rec.sent ? '✓ Opened' : '📲 Send'}
+                  </button>
+                  <button type="button" class="btn btn-secondary" style="padding: 3px 7px; font-size: 11.5px; color: #fca5a5; flex-shrink: 0;" title="Remove recipient" onclick="window.smsDialogEngine.removeAuditSmsRecipient(${idx})">✕</button>
+                </div>
+              `).join('')}
+            </div>
+          `}
+
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+            <input type="text" id="dt-sms-add-name-input" class="sheet-search" placeholder="Name (optional)" style="width: 130px; font-size: 12px; padding: 6px 8px;">
+            <input type="tel" id="dt-sms-add-phone-input" class="sheet-search" placeholder="Add phone # (e.g. 406-555-1234)" style="flex: 1; min-width: 165px; font-size: 12px; padding: 6px 9px;"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();window.smsDialogEngine.addAuditSmsCustom();}">
+            <button type="button" class="btn btn-secondary" style="font-size: 12px; font-weight: 700; padding: 6px 11px; white-space: nowrap;" onclick="window.smsDialogEngine.addAuditSmsCustom()">+ Add</button>
+          </div>
+
+          ${availableCrewChips.length > 0 ? `
+            <div style="margin-top: 8px;">
+              <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">Quick-Add Crew Members:</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 5px;">
+                ${availableCrewChips.map(c => `
+                  <button type="button" class="btn btn-secondary"
+                          style="font-size: 11px; padding: 3px 9px; border-color: rgba(56,189,248,0.35); color: #bae6fd; background: rgba(14,165,233,0.12);"
+                          title="${this.escapeHtml(c.phone)}"
+                          onclick="window.smsDialogEngine.addAuditSmsContact('${this.escapeJs(c.phone)}', '${this.escapeJs(c.name)}')">
+                    + ${this.escapeHtml(c.name)} (${this.escapeHtml(c.phone)})
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${availableAllContacts.length > 0 ? `
+            <div style="margin-top: 8px;">
+              <select class="sheet-search" style="width: 100%; font-size: 12px; padding: 5px 8px;" onchange="window.smsDialogEngine.addAuditSmsFromPicker(this)">
+                <option value="">+ Add another employee (GF, SUP, Safety, etc.)...</option>
+                ${availableAllContacts.map(c => `
+                  <option value="${this.escapeHtml(c.phone)}" data-name="${this.escapeHtml(c.name)}">
+                    ${this.escapeHtml(c.name)}${c.jobNumber ? ` (${this.escapeHtml(c.jobNumber)}${c.classification ? ` • ${this.escapeHtml(c.classification)}` : ''})` : ''} — ${this.escapeHtml(c.phone)}
+                  </option>
+                `).join('')}
+              </select>
+            </div>
+          ` : ''}
+
+          <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer; margin-top: 8px;">
+            <input type="checkbox" id="dt-sms-save-phones-chk" ${ctx.savePhonesToRequest ? 'checked' : ''} onchange="if(window.smsDialogEngine.currentContext) window.smsDialogEngine.currentContext.savePhonesToRequest = this.checked;" style="accent-color: #3b82f6;">
+            <span>💾 Save phone number(s) on this audit link</span>
+          </label>
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <label style="display: block; font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 6px;">💬 Text Message (Editable)</label>
+          <textarea id="dt-sms-message-text" rows="6" oninput="if(window.smsDialogEngine.currentContext) window.smsDialogEngine.currentContext.editedMsg = this.value;" style="width: 100%; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); padding: 10px; font-family: sans-serif; font-size: 13px; line-height: 1.45; resize: vertical;">${this.escapeHtml(ctx.editedMsg !== undefined ? ctx.editedMsg : ctx.defaultMsg)}</textarea>
         </div>
 
         <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 6px; padding: 8px 12px; font-size: 12px; color: #93c5fd; display: flex; align-items: center; gap: 8px;">
-          <span>💡</span> Clicking <strong>Launch SMS App</strong> opens your messaging app with their phone number and private audit link pre-filled (and marks this audit as Sent).
+          <span>💡</span>
+          <span>${validRecCount > 1
+            ? `Sending to <strong>${validRecCount} recipients</strong>: use each person's <strong>📲 Send</strong> button above for reliable 1-by-1 texts in Windows Phone Link, or click <strong>Launch SMS App</strong> for a group text.`
+            : `Clicking <strong>Launch SMS App</strong> opens your messaging app with the confirmed phone number and private audit link pre-filled (and marks this audit as Sent).`}</span>
         </div>
       `;
       container.innerHTML = html;
@@ -1355,12 +1744,48 @@ Please let me know so we can get this updated. Thanks!`;
   /**
    * Launches native SMS application with prefilled number and message
    */
-  launchSmsClient() {
+  async launchSmsClient() {
     const ctx = this.currentContext;
     if (!ctx) return;
 
     const textarea = document.getElementById('dt-sms-message-text');
     const msg = textarea ? textarea.value : ctx.defaultMsg;
+
+    if (ctx.type === 'equipment_audit') {
+      const validRecs = this._collectAuditSmsRecipientsAndFlushInput();
+      if (validRecs.length === 0) {
+        if (typeof window.showToast === 'function') window.showToast('⚠️ Add at least one valid phone number first.', 'error');
+        else alert('Please add at least one valid phone number first.');
+        return;
+      }
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(msg).catch(() => {});
+      }
+
+      await this._persistAuditSmsPhonesIfRequested();
+
+      if (validRecs.length === 1) {
+        window.location.href = `sms:${validRecs[0].clean}?body=${encodeURIComponent(msg)}`;
+        validRecs[0].sent = true;
+        await this.recordSmsNotification('sms');
+        return;
+      }
+
+      // Multiple recipients: launch comma-separated group SMS AND keep modal open so user can also click individual Send buttons if Windows Phone Link only takes 1 number
+      const groupTargets = validRecs.map(r => r.clean).join(',');
+      window.location.href = `sms:${groupTargets}?body=${encodeURIComponent(msg)}`;
+      if (!ctx.hasMarkedSent && typeof ctx.onSentCallback === 'function') {
+        ctx.hasMarkedSent = true;
+        try { await ctx.onSentCallback(); } catch (err) { console.warn('onSentCallback warning:', err); }
+      }
+      const body = document.getElementById('sms-notification-modal-body');
+      if (body) this.renderModalUI(body);
+      if (typeof window.showToast === 'function') {
+        window.showToast(`📲 Launched group SMS for ${validRecs.length} recipients (message copied — you can also tap each person's Send button above).`, 'success');
+      }
+      return;
+    }
 
     const cleanPhone = ctx.cleanPhone || '';
     const smsUrl = `sms:${cleanPhone}?body=${encodeURIComponent(msg)}`;
@@ -1386,13 +1811,19 @@ Please let me know so we can get this updated. Thanks!`;
 
     const textarea = document.getElementById('dt-sms-message-text');
     const msg = textarea ? textarea.value : ctx.defaultMsg;
-    const cleanPhone = ctx.cleanPhone || ctx.phone || 'No phone';
+    let toLine = ctx.cleanPhone || ctx.phone || 'No phone';
+    if (ctx.type === 'equipment_audit') {
+      const validRecs = this._collectAuditSmsRecipientsAndFlushInput();
+      if (validRecs.length > 0) {
+        toLine = validRecs.map(r => `${r.name ? `${r.name} ` : ''}${r.phone}`).join(', ');
+      }
+    }
 
-    const fullPayload = `To: ${cleanPhone}\n\n${msg}`;
+    const fullPayload = `To: ${toLine}\n\n${msg}`;
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(fullPayload).then(() => {
-        alert('📋 Message & phone copied to clipboard!\n\nYou can now paste it directly into your messaging app.');
+        alert('📋 Message & phone number(s) copied to clipboard!\n\nYou can now paste it directly into your messaging app.');
         this.recordSmsNotification('sms');
       }).catch(() => {
         alert('Could not copy automatically. Please copy the text from the preview box.');
@@ -1411,7 +1842,10 @@ Please let me know so we can get this updated. Thanks!`;
     const todayStr = new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
     if (ctx.type === 'equipment_audit') {
-      if (typeof ctx.onSentCallback === 'function') {
+      this._collectAuditSmsRecipientsAndFlushInput();
+      await this._persistAuditSmsPhonesIfRequested();
+      if (!ctx.hasMarkedSent && typeof ctx.onSentCallback === 'function') {
+        ctx.hasMarkedSent = true;
         try {
           await ctx.onSentCallback();
         } catch (err) {

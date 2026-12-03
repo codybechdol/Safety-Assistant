@@ -915,10 +915,10 @@ END $$;`;
   // ---------------------------------------------------------------------------
   getDefaultAuditInstructions() {
     return [
+      '• Team / multi-device use: Multiple crew members can open this same link at the same time — entries merge automatically every few seconds (and merge cleanly when offline devices return to service).',
       '• Unnumbered equipment (grounds, hot sticks, blankets, etc.): Type NA in the item # box — the form auto-numbers NA1, NA2... and Safety will assign an NA-### ID.',
       '• Missing test/cal date: Tap "None (No Sticker)" so Safety knows it needs a changeout.',
-      '• Offline use: Open this link once while you have cell service or Wi-Fi before heading out of reception.',
-      '• Browser & device: Use regular Safari or Chrome (not Private/Incognito mode) and stay on the same phone/iPad until synced.',
+      '• Offline use: Open this link once in regular Safari or Chrome (not Private/Incognito mode) while you have cell service or Wi-Fi before heading out of reception. Stay in the same browser on your device until back in service so offline entries sync.',
       '• Confirm upload: Submitting offline queues your audit — once back in service, check for the green ✅ "Equipment Audit Submitted" screen (reopen this link if you closed the browser).'
     ].join('\n');
   }
@@ -1291,16 +1291,109 @@ END $$;`;
     }
   }
 
+  parseEmailList(raw) {
+    const tokens = String(raw || '')
+      .split(/[,;\n\r]+/)
+      .map((s) => s.replace(/^.*<([^>]+)>.*$/, '$1').trim())
+      .filter(Boolean);
+    const seen = new Set();
+    const valid = [];
+    const invalid = [];
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    tokens.forEach((tok) => {
+      const key = tok.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (emailRe.test(tok)) valid.push(tok);
+      else invalid.push(tok);
+    });
+    return { valid, invalid };
+  }
+
+  getEmployeeContactsDirectory() {
+    const snap = this.db ? this.db.getSnapshot() : null;
+    const empRows = (snap && snap.tables && snap.tables.employees && snap.tables.employees.rows) || [];
+    const out = [];
+    const seenNames = new Set();
+    empRows.forEach((r) => {
+      const st = String(r['Status'] || '').trim().toLowerCase();
+      const loc = String(r['Location'] || '').trim().toLowerCase();
+      if (st.includes('previous') || st.includes('terminated') || st.includes('inactive') || loc.includes('previous employee')) return;
+      const name = String(r['Name'] || r['Employee Name'] || r['Employee'] || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (seenNames.has(key)) return;
+      seenNames.add(key);
+      const rawEmails = [
+        r['Notification Emails'],
+        r['MP Email'],
+        r['Email Address'],
+        r['Email']
+      ].filter(Boolean).join(', ');
+      const emails = this.parseEmailList(rawEmails).valid;
+      const phone = String(r['Phone Number'] || r['Phone'] || '').trim();
+      const jobNumber = String(r['Job Number'] || r['Job #'] || '').trim();
+      const classification = String(r['Classification'] || r['Job Title'] || r['Role'] || '').trim();
+      out.push({
+        name,
+        email: emails[0] || '',
+        emails,
+        phone,
+        jobNumber,
+        classification
+      });
+    });
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
+  }
+
+  getCrewContactsForRequest(req) {
+    const directory = this.getEmployeeContactsDirectory();
+    const byNorm = new Map();
+    directory.forEach((c) => {
+      const norm = this.normPerson(c.name);
+      if (norm && !byNorm.has(norm)) byNorm.set(norm, c);
+    });
+    const crewNames = Array.isArray(req && req.crew_employees) ? req.crew_employees : [];
+    const crewContacts = [];
+    const seenCrew = new Set();
+    const addName = (nm, isForeman = false) => {
+      const norm = this.normPerson(nm);
+      if (!norm || seenCrew.has(norm)) return;
+      seenCrew.add(norm);
+      const match = byNorm.get(norm);
+      if (match) {
+        crewContacts.push({ ...match, isForeman });
+      }
+    };
+    if (req && req.foreman_name) addName(req.foreman_name, true);
+    crewNames.forEach((nm) => addName(nm, false));
+    return { crewContacts, allContacts: directory };
+  }
+
   sendViaSms(requestId) {
     if (!this.ensureFormUrlOrPrompt()) return;
     const req = this.requests.find((r) => r.id === requestId);
     if (!req) return;
     const url = this.buildAuditLink(req.token);
 
+    const onSavePhones = async (phoneListStr) => {
+      const cleanStr = String(phoneListStr || '').trim();
+      req.foreman_phone = cleanStr;
+      try {
+        await this.sbRequest(`/rest/v1/sa_audit_requests?id=eq.${encodeURIComponent(req.id)}`, {
+          method: 'PATCH',
+          body: { foreman_phone: cleanStr, updated_at: new Date().toISOString() }
+        });
+      } catch (err) {
+        console.warn('[EquipmentAudits] Could not save foreman_phone:', err);
+      }
+    };
+
     if (window.smsDialogEngine && typeof window.smsDialogEngine.openEquipmentAuditSms === 'function') {
       window.smsDialogEngine.openEquipmentAuditSms(req, url, () => {
         this.markRequestSent(requestId, 'sms');
-      });
+      }, onSavePhones);
     } else {
       const firstName = String(req.foreman_name || '').split(' ')[0] || 'there';
       const msg = `Hi ${firstName}, please complete your crew equipment inventory audit using your personal link: ${url} — Open once in regular Safari or Chrome (not Private mode) while you have cell service or Wi-Fi; after that it saves automatically and works offline.`;
@@ -1314,31 +1407,50 @@ END $$;`;
     if (!this.ensureFormUrlOrPrompt()) return { success: false };
     const req = this.requests.find((r) => r.id === requestId);
     if (!req) return { success: false };
-    const url = this.buildAuditLink(req.token);
 
-    let email = String(req.foreman_email || '').trim();
-    if (!email && !options.silentSuccess) {
-      const entered = window.prompt(`No email address on file for ${req.foreman_name}.\nEnter email address to send the audit link to:`, '');
-      if (!entered || !entered.trim()) return { success: false };
-      email = entered.trim();
-      req.foreman_email = email;
+    if (!options.silentSuccess && !options.skipConfirm) {
+      this.openEmailConfirmModal(requestId);
+      return { success: true, modalOpened: true };
+    }
+
+    const parsed = this.parseEmailList(options.toOverride || req.foreman_email || '');
+    if (parsed.valid.length === 0) return { success: false, error: 'Missing email' };
+
+    return this._dispatchAuditEmail(req, {
+      recipients: parsed.valid,
+      greetingName: options.greetingName || '',
+      notes: options.notes !== undefined ? options.notes : (req.notes || ''),
+      silentSuccess: Boolean(options.silentSuccess)
+    });
+  }
+
+  async _dispatchAuditEmail(req, { recipients = [], greetingName = '', notes = '', silentSuccess = false, saveEmailsToRequest = false } = {}) {
+    if (!req) return { success: false, error: 'Missing request' };
+    const url = this.buildAuditLink(req.token);
+    const cleanRecipients = this.parseEmailList(Array.isArray(recipients) ? recipients.join(', ') : recipients).valid;
+    if (cleanRecipients.length === 0) return { success: false, error: 'Missing email' };
+
+    const toStr = cleanRecipients.join(', ');
+    if (saveEmailsToRequest && toStr !== String(req.foreman_email || '').trim()) {
+      req.foreman_email = toStr;
       this.sbRequest(`/rest/v1/sa_audit_requests?id=eq.${encodeURIComponent(req.id)}`, {
         method: 'PATCH',
-        body: { foreman_email: email }
+        body: { foreman_email: toStr, updated_at: new Date().toISOString() }
       }).catch(() => {});
     }
-    if (!email) return { success: false, error: 'Missing email' };
 
-    const firstName = String(req.foreman_name || '').split(' ')[0] || 'Foreman';
+    const defaultFirst = String(req.foreman_name || '').split(' ')[0] || 'Foreman';
+    const firstName = String(greetingName || '').trim() || (cleanRecipients.length > 1 ? `${defaultFirst} & Crew` : defaultFirst);
     const dueStr = req.expires_at ? this.formatDateOnly(req.expires_at) : '';
     const subject = `Equipment Inventory Audit — Job ${req.job_number || req.foreman_name}`;
+    const finalNotes = String(notes || '').trim();
 
-    // 1. Try Apps Script GmailApp endpoint first (1-click automatic delivery!)
+    // 1. Try Apps Script GmailApp endpoint first (supports comma-separated multi-recipient delivery)
     if (window.syncEngine && typeof window.syncEngine.executeNetworkRequest === 'function') {
       try {
         const res = await window.syncEngine.executeNetworkRequest(window.syncEngine.getSyncUrl(), 'POST', {
           action: 'sendAuditEmail',
-          to: email,
+          to: toStr,
           foremanName: req.foreman_name,
           firstName,
           jobNumber: req.job_number || '',
@@ -1346,13 +1458,16 @@ END $$;`;
           campaignName: req.campaign_name || 'Crew Equipment Inventory Audit',
           auditUrl: url,
           dueDate: dueStr,
-          notes: req.notes || ''
+          notes: finalNotes
         }, 25000);
 
         if (res && (res.success || res.status === 'ok')) {
-          await this.markRequestSent(requestId, 'email');
-          if (!options.silentSuccess) {
-            this.toast(`📧 Sent audit email to ${req.foreman_name} (${email})!`, 'success');
+          await this.markRequestSent(req.id, 'email');
+          if (!silentSuccess) {
+            const label = cleanRecipients.length > 1
+              ? `${cleanRecipients.length} recipients (${cleanRecipients[0]} +${cleanRecipients.length - 1})`
+              : cleanRecipients[0];
+            this.toast(`📧 Sent audit email to ${label}!`, 'success');
           }
           return { success: true };
         }
@@ -1362,7 +1477,7 @@ END $$;`;
     }
 
     // 2. Clean mailto: fallback if Apps Script hasn't been pushed yet or offline
-    if (!options.silentSuccess) {
+    if (!silentSuccess) {
       const plainBody = [
         `Hi ${firstName},`,
         '',
@@ -1372,42 +1487,533 @@ END $$;`;
         '',
         'No app download or login needed — open this link once in regular Safari or Chrome (not Private/Incognito mode) while you have cell service or Wi-Fi. After it loads once, your progress saves automatically on that device and works offline. If you submit offline, reopen the link once back in service to confirm the green submitted screen.',
         dueStr ? `\nPlease submit by ${dueStr}.` : '',
-        req.notes ? `\nInstructions:\n${req.notes}` : '',
+        finalNotes ? `\nInstructions:\n${finalNotes}` : '',
         '',
         'Thank you!'
       ].join('\n');
-      window.location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(plainBody)}`;
-      await this.markRequestSent(requestId, 'email');
-      this.toast(`📧 Opened email draft for ${req.foreman_name}`, 'success');
+      window.location.href = `mailto:${encodeURIComponent(cleanRecipients.join(','))}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(plainBody)}`;
+      await this.markRequestSent(req.id, 'email');
+      this.toast(`📧 Opened email draft for ${cleanRecipients.length} recipient${cleanRecipients.length === 1 ? '' : 's'}`, 'success');
       return { success: true, viaMailto: true };
     }
     return { success: false, error: 'Apps Script email failed' };
   }
 
-  async batchSendEmails() {
+  openEmailConfirmModal(requestId) {
     if (!this.ensureFormUrlOrPrompt()) return;
-    const ids = Array.from(this.selectedRequestIds);
-    const targets = ids.map((id) => this.requests.find((r) => r.id === id)).filter((r) => r && r.foreman_email);
-    const missingEmail = ids.length - targets.length;
-    if (targets.length === 0) {
-      this.toast('None of the selected foremen have an email address on file.', 'error');
+    const req = this.requests.find((r) => r.id === requestId);
+    if (!req) return;
+
+    const { crewContacts, allContacts } = this.getCrewContactsForRequest(req);
+    const savedEmails = this.parseEmailList(req.foreman_email || '').valid;
+    const foremanContact = crewContacts.find((c) => c.isForeman) ||
+      allContacts.find((c) => this.normPerson(c.name) === this.normPerson(req.foreman_name));
+
+    const initialRecipients = [];
+    if (savedEmails.length > 0) {
+      savedEmails.forEach((em, idx) => {
+        const matched = allContacts.find((c) => c.emails.some((e) => e.toLowerCase() === em.toLowerCase()));
+        initialRecipients.push({
+          email: em,
+          label: matched ? matched.name : (idx === 0 ? req.foreman_name : 'Saved'),
+          role: idx === 0 ? 'Primary' : 'Saved'
+        });
+      });
+    } else if (foremanContact && foremanContact.email) {
+      initialRecipients.push({
+        email: foremanContact.email,
+        label: foremanContact.name,
+        role: 'Foreman'
+      });
+    }
+
+    const defaultFirst = String(req.foreman_name || '').split(' ')[0] || 'Foreman';
+    this._emailModalState = {
+      requestId: req.id,
+      req,
+      url: this.buildAuditLink(req.token),
+      recipients: initialRecipients,
+      crewContacts,
+      allContacts,
+      greetingName: initialRecipients.length > 1 ? `${defaultFirst} & Crew` : defaultFirst,
+      greetingCustomized: false,
+      notes: String(req.notes || ''),
+      saveToRequest: savedEmails.length === 0,
+      sending: false
+    };
+
+    const existing = document.getElementById('eq-audit-email-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'eq-audit-email-modal';
+    // NOTE: Do NOT use .modal-overlay class here (app.css sets pointer-events: none on .modal-overlay)
+    modal.style.cssText = 'position:fixed;inset:0;z-index:16000;background:rgba(2,6,23,0.78);display:flex;align-items:center;justify-content:center;padding:16px;pointer-events:auto;';
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal && (!this._emailModalState || !this._emailModalState.sending)) {
+        modal.remove();
+      }
+    });
+    document.body.appendChild(modal);
+    this._renderEmailConfirmModal();
+  }
+
+  _syncEmailModalInputsToState() {
+    const st = this._emailModalState;
+    if (!st) return;
+    const greetEl = document.getElementById('eq-email-greeting-input');
+    if (greetEl) st.greetingName = greetEl.value;
+    const notesEl = document.getElementById('eq-email-notes-input');
+    if (notesEl) st.notes = notesEl.value;
+    const saveEl = document.getElementById('eq-email-save-chk');
+    if (saveEl) st.saveToRequest = saveEl.checked;
+  }
+
+  _renderEmailConfirmModal() {
+    const modal = document.getElementById('eq-audit-email-modal');
+    const st = this._emailModalState;
+    if (!modal || !st) return;
+
+    const req = st.req;
+    const activeEmailsLower = new Set(st.recipients.map((r) => String(r.email || '').trim().toLowerCase()).filter(Boolean));
+    const availableCrewChips = st.crewContacts.filter((c) => c.email && !activeEmailsLower.has(c.email.toLowerCase()));
+    const availableAllContacts = st.allContacts.filter((c) => c.email && !activeEmailsLower.has(c.email.toLowerCase()));
+    const validCount = st.recipients.filter((r) => this.parseEmailList(r.email).valid.length > 0).length;
+
+    modal.innerHTML = `
+      <div class="modal-box" style="width:100%;max-width:660px;max-height:90vh;background:#0f172a;border:1px solid rgba(56,189,248,0.45);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.65);pointer-events:auto;">
+        <div style="padding:14px 18px;background:linear-gradient(135deg,#0369a1 0%,#1d4ed8 100%);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-shrink:0;">
+          <div>
+            <h3 style="margin:0;font-size:16px;font-weight:800;color:#ffffff;">📧 Confirm &amp; Send Equipment Audit Email</h3>
+            <div style="font-size:12px;color:#dbeafe;margin-top:3px;">
+              <strong>${this.escapeHtml(req.foreman_name)}</strong> • Job <strong>${this.escapeHtml(req.job_number || 'N/A')}</strong>${req.location ? ` • 📍 ${this.escapeHtml(req.location)}` : ''}
+            </div>
+          </div>
+          <button type="button" style="background:none;border:none;color:#ffffff;font-size:22px;cursor:pointer;line-height:1;" onclick="document.getElementById('eq-audit-email-modal')?.remove()">&times;</button>
+        </div>
+
+        <div style="padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;flex:1;min-height:0;">
+          <div style="background:rgba(30,41,59,0.75);border:1px solid var(--border-color);border-radius:8px;padding:9px 12px;font-size:11.5px;color:#93c5fd;word-break:break-all;">
+            <strong style="color:#e2e8f0;">Audit Link:</strong> ${this.escapeHtml(st.url)}
+          </div>
+
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <label style="font-size:12px;font-weight:800;color:#e2e8f0;">Email Recipients (${st.recipients.length})</label>
+              <span style="font-size:11px;color:#94a3b8;">Edit inline, remove, or add anyone who should receive this link</span>
+            </div>
+
+            ${st.recipients.length === 0 ? `
+              <div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px dashed rgba(251,191,36,0.5);color:#fde68a;font-size:12px;margin-bottom:8px;">
+                ⚠️ No email address on file for ${this.escapeHtml(req.foreman_name)}. Add one or more emails below.
+              </div>
+            ` : `
+              <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+                ${st.recipients.map((rec, idx) => {
+                  const isValid = this.parseEmailList(rec.email).valid.length > 0;
+                  return `
+                    <div style="display:flex;align-items:center;gap:6px;background:rgba(30,41,59,0.9);border:1px solid ${isValid ? 'rgba(56,189,248,0.35)' : 'rgba(248,113,113,0.65)'};border-radius:8px;padding:6px 8px;">
+                      <span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);color:#93c5fd;white-space:nowrap;flex-shrink:0;">
+                        ${this.escapeHtml(rec.label || rec.role || 'Recipient')}
+                      </span>
+                      <input type="email" class="sheet-search" value="${this.escapeHtml(rec.email)}"
+                             placeholder="name@company.com"
+                             style="flex:1;min-width:0;font-size:12.5px;padding:4px 8px;"
+                             oninput="window.equipmentAuditsEngine.updateEmailModalRecipient(${idx}, this.value)">
+                      <button type="button" class="btn btn-secondary" style="padding:3px 8px;font-size:11.5px;color:#fca5a5;flex-shrink:0;" title="Remove recipient" onclick="window.equipmentAuditsEngine.removeEmailModalRecipient(${idx})">✕</button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="text" id="eq-email-add-input" class="sheet-search"
+                     placeholder="Add email address (or paste multiple separated by commas)..."
+                     style="flex:1;font-size:12.5px;padding:7px 10px;"
+                     onkeydown="if(event.key==='Enter'){event.preventDefault();window.equipmentAuditsEngine.addEmailModalCustom();}">
+              <button type="button" class="btn btn-secondary" style="font-size:12px;font-weight:700;padding:7px 12px;white-space:nowrap;" onclick="window.equipmentAuditsEngine.addEmailModalCustom()">+ Add</button>
+            </div>
+
+            ${availableCrewChips.length > 0 ? `
+              <div style="margin-top:8px;">
+                <div style="font-size:11px;font-weight:700;color:#94a3b8;margin-bottom:4px;">Quick-Add Crew Members:</div>
+                <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                  ${availableCrewChips.map((c) => `
+                    <button type="button" class="btn btn-secondary"
+                            style="font-size:11px;padding:3px 9px;border-color:rgba(56,189,248,0.35);color:#bae6fd;background:rgba(14,165,233,0.12);"
+                            title="${this.escapeHtml(c.email)}"
+                            onclick="window.equipmentAuditsEngine.addEmailModalContact('${this.escapeJs(c.email)}', '${this.escapeJs(c.name)}')">
+                      + ${this.escapeHtml(c.name)}
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${availableAllContacts.length > 0 ? `
+              <div style="margin-top:8px;display:flex;align-items:center;gap:6px;">
+                <select id="eq-email-emp-picker" class="sheet-search" style="flex:1;font-size:12px;padding:6px 8px;"
+                        onchange="window.equipmentAuditsEngine.addEmailModalFromPicker(this)">
+                  <option value="">+ Add another employee (GF, SUP, Safety, etc.)...</option>
+                  ${availableAllContacts.map((c) => `
+                    <option value="${this.escapeHtml(c.email)}" data-name="${this.escapeHtml(c.name)}">
+                      ${this.escapeHtml(c.name)}${c.jobNumber ? ` (${this.escapeHtml(c.jobNumber)}${c.classification ? ` • ${this.escapeHtml(c.classification)}` : ''})` : ''} — ${this.escapeHtml(c.email)}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+            ` : ''}
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr;gap:10px;">
+            <div>
+              <label style="display:block;font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">Email Greeting ("Hi ___," )</label>
+              <input type="text" id="eq-email-greeting-input" class="sheet-search" value="${this.escapeHtml(st.greetingName)}"
+                     style="width:100%;font-size:12.5px;padding:6px 10px;"
+                     oninput="if(window.equipmentAuditsEngine._emailModalState){window.equipmentAuditsEngine._emailModalState.greetingName=this.value;window.equipmentAuditsEngine._emailModalState.greetingCustomized=true;}">
+            </div>
+            <div>
+              <label style="display:block;font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">Instructions / Note Included in Email (Editable)</label>
+              <textarea id="eq-email-notes-input" rows="4" style="width:100%;background:var(--bg-tertiary);border:1px solid var(--border-color);border-radius:6px;color:var(--text-primary);padding:8px 10px;font-family:inherit;font-size:12px;line-height:1.4;resize:vertical;">${this.escapeHtml(st.notes)}</textarea>
+            </div>
+          </div>
+        </div>
+
+        <div style="padding:12px 18px;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(15,23,42,0.95);flex-shrink:0;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#cbd5e1;cursor:pointer;">
+            <input type="checkbox" id="eq-email-save-chk" ${st.saveToRequest ? 'checked' : ''} style="accent-color:#3b82f6;">
+            <span>💾 Save email(s) on this audit link</span>
+          </label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" style="font-size:12px;" ${st.sending ? 'disabled' : ''} onclick="document.getElementById('eq-audit-email-modal')?.remove()">Cancel</button>
+            <button type="button" id="eq-email-send-confirm-btn" class="btn btn-primary"
+                    style="font-size:12.5px;font-weight:700;background:linear-gradient(135deg,#0284c7 0%,#1d4ed8 100%);border:none;padding:7px 16px;"
+                    ${st.sending ? 'disabled' : ''}
+                    onclick="window.equipmentAuditsEngine.confirmSendAuditEmail()">
+              ${st.sending ? '⏳ Sending...' : `📧 Send Email${validCount > 1 ? ` (${validCount})` : ''}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  updateEmailModalRecipient(idx, val) {
+    const st = this._emailModalState;
+    if (!st || !st.recipients[idx]) return;
+    st.recipients[idx].email = String(val || '').trim();
+    st.saveToRequest = true;
+    const chk = document.getElementById('eq-email-save-chk');
+    if (chk) chk.checked = true;
+  }
+
+  removeEmailModalRecipient(idx) {
+    const st = this._emailModalState;
+    if (!st) return;
+    this._syncEmailModalInputsToState();
+    st.recipients.splice(idx, 1);
+    if (!st.greetingCustomized) {
+      const first = String(st.req.foreman_name || '').split(' ')[0] || 'Foreman';
+      st.greetingName = st.recipients.length > 1 ? `${first} & Crew` : first;
+    }
+    this._renderEmailConfirmModal();
+  }
+
+  addEmailModalContact(email, label) {
+    const st = this._emailModalState;
+    if (!st) return;
+    this._syncEmailModalInputsToState();
+    const clean = String(email || '').trim();
+    if (!clean) return;
+    if (!st.recipients.some((r) => r.email.toLowerCase() === clean.toLowerCase())) {
+      st.recipients.push({ email: clean, label: label || 'Added', role: 'Added' });
+    }
+    if (!st.greetingCustomized) {
+      const first = String(st.req.foreman_name || '').split(' ')[0] || 'Foreman';
+      st.greetingName = st.recipients.length > 1 ? `${first} & Crew` : first;
+    }
+    this._renderEmailConfirmModal();
+  }
+
+  addEmailModalFromPicker(selectEl) {
+    if (!selectEl || !selectEl.value) return;
+    const opt = selectEl.options[selectEl.selectedIndex];
+    const name = opt ? (opt.getAttribute('data-name') || 'Employee') : 'Employee';
+    this.addEmailModalContact(selectEl.value, name);
+  }
+
+  addEmailModalCustom() {
+    const st = this._emailModalState;
+    const input = document.getElementById('eq-email-add-input');
+    if (!st || !input) return;
+    this._syncEmailModalInputsToState();
+    const raw = String(input.value || '').trim();
+    if (!raw) return;
+    const { valid, invalid } = this.parseEmailList(raw);
+    if (invalid.length > 0) {
+      this.toast(`⚠️ Invalid email address: ${invalid.join(', ')}`, 'error');
       return;
     }
-    if (!window.confirm(`Send personalized equipment audit emails via Gmail to ${targets.length} foreman(s)?${missingEmail > 0 ? `\n(${missingEmail} selected foreman(s) without an email will be skipped.)` : ''}`)) {
+    valid.forEach((em) => {
+      if (!st.recipients.some((r) => r.email.toLowerCase() === em.toLowerCase())) {
+        st.recipients.push({ email: em, label: 'Added', role: 'Added' });
+      }
+    });
+    if (!st.greetingCustomized) {
+      const first = String(st.req.foreman_name || '').split(' ')[0] || 'Foreman';
+      st.greetingName = st.recipients.length > 1 ? `${first} & Crew` : first;
+    }
+    this._renderEmailConfirmModal();
+  }
+
+  async confirmSendAuditEmail() {
+    const st = this._emailModalState;
+    if (!st || st.sending) return;
+    this._syncEmailModalInputsToState();
+
+    // Also include any email typed in the "+ Add" box even if user didn't click "+ Add" first
+    const pendingInput = document.getElementById('eq-email-add-input');
+    const pendingRaw = pendingInput ? String(pendingInput.value || '').trim() : '';
+    const allRaw = [
+      ...st.recipients.map((r) => r.email),
+      ...(pendingRaw ? [pendingRaw] : [])
+    ].join(', ');
+
+    const { valid, invalid } = this.parseEmailList(allRaw);
+    if (invalid.length > 0) {
+      this.toast(`⚠️ Fix invalid email(s): ${invalid.join(', ')}`, 'error');
+      return;
+    }
+    if (valid.length === 0) {
+      this.toast('⚠️ Add at least one valid email address before sending.', 'error');
       return;
     }
 
+    st.sending = true;
+    this._renderEmailConfirmModal();
+
+    const res = await this._dispatchAuditEmail(st.req, {
+      recipients: valid,
+      greetingName: st.greetingName,
+      notes: st.notes,
+      silentSuccess: false,
+      saveEmailsToRequest: Boolean(st.saveToRequest)
+    });
+
+    st.sending = false;
+    if (res && res.success) {
+      document.getElementById('eq-audit-email-modal')?.remove();
+      this._emailModalState = null;
+    } else {
+      this._renderEmailConfirmModal();
+      this.toast(`⚠️ Failed to send email: ${(res && res.error) || 'Unknown error'}`, 'error');
+    }
+  }
+
+  batchSendEmails() {
+    if (!this.ensureFormUrlOrPrompt()) return;
+    const ids = Array.from(this.selectedRequestIds);
+    const reqs = ids.map((id) => this.requests.find((r) => r.id === id)).filter(Boolean);
+    if (reqs.length === 0) {
+      this.toast('Select at least one audit row first.', 'warning');
+      return;
+    }
+
+    const directory = this.getEmployeeContactsDirectory();
+    const byNorm = new Map();
+    directory.forEach((c) => {
+      const norm = this.normPerson(c.name);
+      if (norm && !byNorm.has(norm)) byNorm.set(norm, c);
+    });
+
+    const rows = reqs.map((req) => {
+      let emailsStr = String(req.foreman_email || '').trim();
+      if (!emailsStr) {
+        const match = byNorm.get(this.normPerson(req.foreman_name));
+        if (match && match.email) emailsStr = match.email;
+      }
+      const hasValid = this.parseEmailList(emailsStr).valid.length > 0;
+      return {
+        requestId: req.id,
+        req,
+        included: hasValid,
+        emailsStr
+      };
+    });
+
+    this._batchEmailState = {
+      rows,
+      saveChanges: true,
+      sending: false
+    };
+
+    const existing = document.getElementById('eq-audit-batch-email-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'eq-audit-batch-email-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:16000;background:rgba(2,6,23,0.78);display:flex;align-items:center;justify-content:center;padding:16px;pointer-events:auto;';
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal && (!this._batchEmailState || !this._batchEmailState.sending)) {
+        modal.remove();
+      }
+    });
+    document.body.appendChild(modal);
+    this._renderBatchEmailModal();
+  }
+
+  _renderBatchEmailModal() {
+    const modal = document.getElementById('eq-audit-batch-email-modal');
+    const st = this._batchEmailState;
+    if (!modal || !st) return;
+
+    const readyCount = st.rows.filter((r) => r.included && this.parseEmailList(r.emailsStr).valid.length > 0).length;
+
+    modal.innerHTML = `
+      <div class="modal-box" style="width:100%;max-width:780px;max-height:90vh;background:#0f172a;border:1px solid rgba(56,189,248,0.45);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.65);pointer-events:auto;">
+        <div style="padding:14px 18px;background:linear-gradient(135deg,#0369a1 0%,#1d4ed8 100%);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-shrink:0;">
+          <div>
+            <h3 style="margin:0;font-size:16px;font-weight:800;color:#ffffff;">📧 Confirm &amp; Edit Bulk Equipment Audit Emails (${st.rows.length})</h3>
+            <div style="font-size:12px;color:#dbeafe;margin-top:3px;">Review, edit, or add comma-separated emails for each crew before sending</div>
+          </div>
+          <button type="button" style="background:none;border:none;color:#ffffff;font-size:22px;cursor:pointer;line-height:1;" onclick="document.getElementById('eq-audit-batch-email-modal')?.remove()">&times;</button>
+        </div>
+
+        <div style="padding:12px 18px;background:rgba(30,41,59,0.65);border-bottom:1px solid var(--border-color);display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0;">
+          <span style="font-size:11.5px;font-weight:700;color:#93c5fd;white-space:nowrap;">CC / Add to All Checked:</span>
+          <input type="text" id="eq-batch-extra-email-input" class="sheet-search"
+                 placeholder="e.g. gf@company.com, supervisor@company.com"
+                 style="flex:1;min-width:220px;font-size:12px;padding:6px 9px;"
+                 onkeydown="if(event.key==='Enter'){event.preventDefault();window.equipmentAuditsEngine.applyExtraEmailToBatch();}">
+          <button type="button" class="btn btn-secondary" style="font-size:11.5px;font-weight:700;padding:6px 11px;" onclick="window.equipmentAuditsEngine.applyExtraEmailToBatch()">+ Add to All</button>
+        </div>
+
+        <div style="padding:12px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;">
+          ${st.rows.map((row, idx) => {
+            const parsed = this.parseEmailList(row.emailsStr);
+            const hasErr = row.included && (parsed.invalid.length > 0 || parsed.valid.length === 0);
+            return `
+              <div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;background:rgba(30,41,59,0.85);border:1px solid ${hasErr ? 'rgba(251,191,36,0.6)' : 'rgba(148,163,184,0.2)'};opacity:${row.included ? '1' : '0.55'};">
+                <input type="checkbox" ${row.included ? 'checked' : ''} style="accent-color:#3b82f6;width:15px;height:15px;flex-shrink:0;"
+                       onchange="window.equipmentAuditsEngine.toggleBatchEmailRow(${idx}, this.checked)">
+                <div style="min-width:170px;max-width:200px;flex-shrink:0;">
+                  <div style="font-size:12.5px;font-weight:800;color:#f8fafc;">${this.escapeHtml(row.req.foreman_name)}</div>
+                  <div style="font-size:11px;color:#94a3b8;">Job ${this.escapeHtml(row.req.job_number || 'N/A')}${row.req.location ? ` • ${this.escapeHtml(row.req.location)}` : ''}</div>
+                </div>
+                <input type="text" class="sheet-search" value="${this.escapeHtml(row.emailsStr)}"
+                       placeholder="Enter email(s) separated by commas..."
+                       style="flex:1;min-width:0;font-size:12px;padding:6px 9px;${hasErr ? 'border-color:#f59e0b;' : ''}"
+                       oninput="window.equipmentAuditsEngine.updateBatchEmailRow(${idx}, this.value)">
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div style="padding:12px 18px;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(15,23,42,0.95);flex-shrink:0;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#cbd5e1;cursor:pointer;">
+            <input type="checkbox" id="eq-batch-save-chk" ${st.saveChanges ? 'checked' : ''} onchange="if(window.equipmentAuditsEngine._batchEmailState) window.equipmentAuditsEngine._batchEmailState.saveChanges=this.checked;" style="accent-color:#3b82f6;">
+            <span>💾 Save edited/added emails to each audit link</span>
+          </label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" style="font-size:12px;" ${st.sending ? 'disabled' : ''} onclick="document.getElementById('eq-audit-batch-email-modal')?.remove()">Cancel</button>
+            <button type="button" class="btn btn-primary"
+                    style="font-size:12.5px;font-weight:700;background:linear-gradient(135deg,#0284c7 0%,#1d4ed8 100%);border:none;padding:7px 16px;"
+                    ${st.sending || readyCount === 0 ? 'disabled' : ''}
+                    onclick="window.equipmentAuditsEngine.confirmBatchSendEmails()">
+              ${st.sending ? '⏳ Sending...' : `📧 Send ${readyCount} Email${readyCount === 1 ? '' : 's'}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  toggleBatchEmailRow(idx, checked) {
+    const st = this._batchEmailState;
+    if (!st || !st.rows[idx]) return;
+    st.rows[idx].included = Boolean(checked);
+    this._renderBatchEmailModal();
+  }
+
+  updateBatchEmailRow(idx, val) {
+    const st = this._batchEmailState;
+    if (!st || !st.rows[idx]) return;
+    st.rows[idx].emailsStr = String(val || '');
+    if (this.parseEmailList(val).valid.length > 0 && !st.rows[idx].included) {
+      st.rows[idx].included = true;
+    }
+    const readyCount = st.rows.filter((r) => r.included && this.parseEmailList(r.emailsStr).valid.length > 0).length;
+    const sendBtn = document.querySelector('#eq-audit-batch-email-modal .btn-primary');
+    if (sendBtn && !st.sending) {
+      sendBtn.disabled = readyCount === 0;
+      sendBtn.textContent = `📧 Send ${readyCount} Email${readyCount === 1 ? '' : 's'}`;
+    }
+  }
+
+  applyExtraEmailToBatch() {
+    const st = this._batchEmailState;
+    const input = document.getElementById('eq-batch-extra-email-input');
+    if (!st || !input) return;
+    const { valid, invalid } = this.parseEmailList(input.value);
+    if (invalid.length > 0) {
+      this.toast(`⚠️ Invalid email address: ${invalid.join(', ')}`, 'error');
+      return;
+    }
+    if (valid.length === 0) return;
+    st.rows.forEach((row) => {
+      if (!row.included) return;
+      const merged = this.parseEmailList([row.emailsStr, ...valid].join(', ')).valid;
+      row.emailsStr = merged.join(', ');
+    });
+    input.value = '';
+    this._renderBatchEmailModal();
+    this.toast(`Added ${valid.join(', ')} to all checked rows`, 'success');
+  }
+
+  async confirmBatchSendEmails() {
+    const st = this._batchEmailState;
+    if (!st || st.sending) return;
+
+    const toSend = [];
+    for (const row of st.rows) {
+      if (!row.included) continue;
+      const parsed = this.parseEmailList(row.emailsStr);
+      if (parsed.invalid.length > 0) {
+        this.toast(`⚠️ Invalid email for ${row.req.foreman_name}: ${parsed.invalid.join(', ')}`, 'error');
+        return;
+      }
+      if (parsed.valid.length === 0) continue;
+      toSend.push({ req: row.req, recipients: parsed.valid });
+    }
+    if (toSend.length === 0) {
+      this.toast('No checked rows have a valid email address.', 'warning');
+      return;
+    }
+
+    st.sending = true;
+    this._renderBatchEmailModal();
+
     let sent = 0;
     let failed = 0;
-    this.toast(`📧 Sending ${targets.length} emails...`);
-    for (const req of targets) {
-      const r = await this.sendViaEmail(req.id, { silentSuccess: true });
+    this.toast(`📧 Sending ${toSend.length} audit email(s)...`);
+    for (const item of toSend) {
+      const r = await this._dispatchAuditEmail(item.req, {
+        recipients: item.recipients,
+        notes: item.req.notes || '',
+        silentSuccess: true,
+        saveEmailsToRequest: Boolean(st.saveChanges)
+      });
       if (r && r.success) sent++;
       else failed++;
     }
+
+    st.sending = false;
+    document.getElementById('eq-audit-batch-email-modal')?.remove();
+    this._batchEmailState = null;
     this.selectedRequestIds.clear();
     this.render();
-    this.toast(`📧 Batch complete: ${sent} sent${failed > 0 ? `, ${failed} failed (push Apps Script first)` : ''}.`, failed > 0 ? 'warning' : 'success');
+    this.toast(`📧 Batch complete: ${sent} sent${failed > 0 ? `, ${failed} failed` : ''}.`, failed > 0 ? 'warning' : 'success');
   }
 
   copyRequestLink(requestId) {
